@@ -10,13 +10,13 @@ Needs no packages. Run it from a terminal inside your desktop session:
     uv run monitor_latest.py --lan --https
 
 and open the address it prints on the other computer. The browser warns once
-about the home-made certificate: compare its SHA-256 fingerprint with the one
+about the self-signed certificate: compare its SHA-256 fingerprint with the one
 printed here. Without --https, --lan is unencrypted. Or leave both out and
 tunnel, which is encrypted and gives no warning:
 
     ssh -L 8000:localhost:8000 you@linux-ip
 
-Or let this computer make its own Wi-Fi for the other one, with no internet:
+Or connect over a hotspot, without internet access:
 
     uv run monitor_latest.py --hotspot
 
@@ -24,12 +24,13 @@ It asks for your sudo password, prints the Wi-Fi name and password, and stays
 on its own home Wi-Fi meanwhile. It needs iw, wpa_supplicant, dnsmasq and
 iptables. Ctrl+C removes the hotspot again.
 
-The extra screen exists while the page is open. Ctrl+C stops everything.
+The extra screen goes away when you close the page. Press Ctrl+C to quit.
 """
 import argparse
 import array
 import base64
 import ctypes
+import glob
 import hashlib
 import json
 import math
@@ -735,6 +736,7 @@ class Viewer:
 
 PERF_CLASS = "mon-perf"
 SPIKE = 100      # ms of total delay that counts as a spike
+PATIENCE = 10    # seconds to wait for the page's half of the results
 STAGES = ("cap", "wait", "find", "pack", "net", "draw")
 STAGE_NAMES = {"cap": "capture", "wait": "waiting to send",
                "find": "finding changes", "pack": "compressing",
@@ -807,6 +809,7 @@ class PerfTest:
         self.error = ""
         self.marks = []
         self.begin = 0.0
+        self.trace = None      # our half of the results, until joined
 
     def start(self):
         """Returns an error message, or an empty string."""
@@ -823,7 +826,7 @@ class PerfTest:
             self.running, self.error, self.marks = True, "", []
             self.term = [term, *TERMINALS[term]]
             self.begin = time.monotonic()
-            self.viewer.trace = []
+            self.trace = self.viewer.trace = []
             self.thread = threading.Thread(target=self.run, daemon=True)
             self.thread.start()
         print("Perf test started", flush=True)
@@ -874,6 +877,12 @@ class PerfTest:
             self.mark("end")
             self.close()
             self.running = False
+        trace = self.trace
+        self.quit.wait(PATIENCE)
+        if self.trace is trace and self.viewer.trace is trace:
+            print("Perf test: the page sent no results, saving ours",
+                  flush=True)
+            self.finish(None)
 
     def stop(self):
         self.quit.set()
@@ -885,15 +894,25 @@ class PerfTest:
                 "error": self.error}
 
     def finish(self, sent):
-        """Join the browser's half with ours, write the logs, summarize."""
+        """Join the browser's half with ours, write the logs, summarize.
+
+        With None there is only our half. The page may still send its own
+        later, which writes a complete log.
+        """
         with self.lock:
-            trace = self.viewer.trace
+            trace = self.trace
             if self.running or trace is None:
                 raise ValueError("no finished test")
             self.viewer.trace = None
+            if sent:
+                self.trace = None
+        alone = sent is None
+        sent = sent or {"frames": [{"id": f["id"], "net": 0, "draw": 0}
+                                   for f in trace],
+                        "pings": [], "settings": {}}
         theirs = {int(f["id"]): f for f in sent["frames"]}
         frames = []
-        for f in list(trace):
+        for f in map(dict, trace):
             f["t"] -= self.begin
             f["taken"] -= self.begin
             f["step"] = next((n for t, n in reversed(self.marks)
@@ -909,8 +928,11 @@ class PerfTest:
                      "width", "height", "browser")}
         spikes = self.spikes(frames)
         text = self.report(frames, pings, settings, spikes)
+        if alone:
+            text = "The page sent no results: net and draw are missing\n" + text
         os.makedirs(self.folder, exist_ok=True)
-        path = os.path.join(self.folder, time.strftime("%Y%m%d-%H%M%S"))
+        path = os.path.join(self.folder, time.strftime("%Y%m%d-%H%M%S") +
+                            ("-server-only" if alone else ""))
         with open(path + ".txt", "w") as f:
             f.write(text + "\n")
         data = {"settings": settings, "error": self.error,
@@ -955,7 +977,8 @@ class PerfTest:
         out = [f"Perf test  {settings['mode']}, level {settings['level']}, "
                f"{settings['width']}x{settings['height']}, "
                f"limit {settings['fps']} fps, "
-               f"keep awake {'on' if settings['awake'] else 'off'}"]
+               f"keep awake {'on' if settings['awake'] else 'off'}"
+               if settings["mode"] else "Perf test"]
         if self.error:
             out.append(f"Stopped early: {self.error}")
         out += ["", "Milliseconds. Delay runs from drawn on Linux to drawn "
@@ -1174,10 +1197,11 @@ function options(el, values, text) {
     .map(v => new Option(text(v), v)));
 }
 const HINTS = {
-  exact: 'Every pixel exact. Pictures and video are slow.',
-  balanced: 'Text exact, pictures as good JPEG. Exact again when still.',
-  fast: 'JPEG wherever it is smaller. Exact again when still.',
-  fastest: 'Rough while moving. Exact again when still.'};
+  exact: 'Shows every pixel exactly, but pictures and video are slower.',
+  balanced: 'Keeps text sharp and compresses pictures, ' +
+    'then sharpens them when nothing is moving.',
+  fast: 'Compresses more while things move, then sharpens when they stop.',
+  fastest: 'Looks rough during movement, then sharpens when it stops.'};
 function show() {
   if (!JPEG) set.mode = 'exact';
   $('mode').value = set.mode; $('mode').disabled = !JPEG;
@@ -1305,6 +1329,7 @@ async function loop() {
       const r = await fetch(`frame?seq=${seq}&${query}`, {cache:'no-store'});
       if (!r.ok) throw 0;
       const b = await r.arrayBuffer(), t1 = performance.now();
+      follow();
       if (shown) m.textContent = '';
       if (!b.byteLength) continue;
       const d = new DataView(b), g = i => d.getUint32(i, true), jobs = [];
@@ -1374,6 +1399,22 @@ function perfBox(text, small) {
   $('perfclose').hidden = small;
   document.body.style.cursor = small ? '' : 'default';
 }
+async function follow() {
+  // Called by a timer and by every frame reply, so that neither a stopped
+  // timer nor a lost request can leave the test hanging.
+  const now = performance.now(), mine = rec;
+  if (!mine || !mine.done || now - (mine.asked || 0) < 250) return;
+  mine.asked = now;
+  try {
+    const state = await post('state');
+    if (rec !== mine) return;
+    if (!state.running) return mine.done();
+    mine.step = state.step;
+    perfBox(`Perf test: ${state.step}, ${Math.max(0,
+      Math.ceil((mine.end - performance.now()) / 1000))} s left`, true);
+  } catch {}
+}
+setInterval(follow, 300);
 async function perfTest() {
   if (rec) return;
   menu(false);
@@ -1382,15 +1423,8 @@ async function perfTest() {
   try {
     const go = await post('start');
     if (go.error) throw go.error;
-    const end = performance.now() + go.seconds * 1000;
-    for (;;) {
-      const now = await post('state');
-      if (!now.running) break;
-      rec.step = now.step;
-      const left = Math.max(0, Math.ceil((end - performance.now()) / 1000));
-      perfBox(`Perf test: ${now.step}, ${left} s left`, true);
-      await new Promise(r => setTimeout(r, 250));
-    }
+    rec.end = performance.now() + go.seconds * 1000;
+    await new Promise(done => { rec.done = done; follow(); });
     const done = await post('finish', rec);
     perfBox(done.text || done.error, false);
   } catch (e) { perfBox('Perf test failed: ' + e, false); }
@@ -1567,6 +1601,92 @@ def certificate(ip):
     with open(cert) as f:
         der = ssl.PEM_cert_to_DER_cert(f.read())
     return ctx, hashlib.sha256(der).hexdigest()
+
+
+# -------------------------------------------------------------- root helpers
+
+class RootHelper:
+    """A shell script run by sudo until its stdin closes.
+
+    That happens however this program ends, so the script can always undo
+    what it did. It says "ready" once it is set up.
+    """
+
+    def __init__(self, what, script, args, first=""):
+        self.what = what
+        if subprocess.run(["sudo", "-v"]).returncode:
+            raise SystemExit("sudo was refused")
+        # its own process group, so Ctrl+C reaches only us and it can clean up
+        self.proc = subprocess.Popen(
+            ["sudo", "-n", "bash", "-c", script, "mon-helper", *args],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+            preexec_fn=os.setpgrp)
+        try:
+            self.proc.stdin.write(first)
+            self.proc.stdin.flush()
+        except BrokenPipeError:
+            pass
+        line = self.proc.stdout.readline().strip()
+        if line != "ready":
+            rest = self.proc.stdout.read()
+            self.stop()
+            raise SystemExit(f"{what}: {line or 'failed'}\n{rest}".rstrip())
+
+    def stop(self):
+        try:
+            self.proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            self.proc.wait(15)
+        except subprocess.TimeoutExpired:
+            print(f"{self.what} is still shutting down", flush=True)
+
+
+CPU_FOLDER = "/sys/devices/system/cpu"
+CPU_ROOT = r"""
+set -u
+files=("$1"/cpu[0-9]*/cpufreq/energy_performance_preference)
+old=()
+restore() {
+  trap '' INT TERM HUP
+  for i in "${!old[@]}"; do
+    # leave it alone if something else changed it meanwhile
+    [ "$(cat "${files[i]}")" != performance ] ||
+      echo "${old[i]}" > "${files[i]}"
+  done
+} 2>/dev/null
+trap restore EXIT
+trap 'exit 1' INT TERM HUP
+for i in "${!files[@]}"; do
+  now=$(cat "${files[i]}") || { echo "error could not read it"; exit 1; }
+  old[i]=$now
+  echo performance 2>/dev/null > "${files[i]}" ||
+    { echo "error could not change it"; exit 1; }
+done
+echo ready
+cat >/dev/null
+"""
+
+
+def cpu_performance():
+    """Keep the CPU from slowing down between frames. None if not needed."""
+    now = set()
+    for path in glob.glob(CPU_FOLDER + "/cpu[0-9]*/cpufreq/"
+                          "energy_performance_preference"):
+        with open(path) as f:
+            now.add(f.read().strip())
+    if not now:
+        print("CPU mode: this computer has no such setting", flush=True)
+        return None
+    if now == {"performance"}:
+        print("CPU mode: already performance, left as it is", flush=True)
+        return None
+    print("Changing the CPU mode needs root", flush=True)
+    helper = RootHelper("CPU mode", CPU_ROOT, [CPU_FOLDER])
+    print(f"CPU mode: performance, back to {', '.join(sorted(now))} "
+          "at the end", flush=True)
+    return helper
 
 
 # ------------------------------------------------------------------- hotspot
@@ -1793,25 +1913,11 @@ class Hotspot:
         config = hotspot_config(HOTSPOT_NAME, password, ch, mhz)
         print("The hotspot needs root to set up Wi-Fi and the firewall",
               flush=True)
-        if subprocess.run(["sudo", "-v"]).returncode:
-            raise SystemExit("sudo was refused")
-        # its own process group, so Ctrl+C reaches only us and it can clean up
-        self.proc = subprocess.Popen(
-            ["sudo", "-n", "bash", "-c", HOTSPOT_ROOT, "mon-hotspot",
-             parent, HOTSPOT_IF, mac, HOTSPOT_IP, str(port)],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
-            preexec_fn=os.setpgrp)
-        try:
-            self.proc.stdin.write(
-                base64.b64encode(config.encode()).decode() + "\n")
-            self.proc.stdin.flush()
-        except BrokenPipeError:
-            pass
-        line = self.proc.stdout.readline().strip()
-        if line != "ready":
-            rest = self.proc.stdout.read()
-            self.stop()
-            raise SystemExit(f"Hotspot: {line or 'failed'}\n{rest}".rstrip())
+        self.helper = RootHelper(
+            "Hotspot", HOTSPOT_ROOT,
+            [parent, HOTSPOT_IF, mac, HOTSPOT_IP, str(port)],
+            base64.b64encode(config.encode()).decode() + "\n")
+        self.stop = self.helper.stop
         print(f"Wi-Fi  {HOTSPOT_NAME}   password  {password}   "
               f"(channel {ch})", flush=True)
 
@@ -1841,16 +1947,6 @@ class Hotspot:
                   "Note: if this computer moves to another Wi-Fi channel, "
                   "the hotspot drops.", flush=True)
 
-    def stop(self):
-        try:
-            self.proc.stdin.close()
-        except OSError:
-            pass
-        try:
-            self.proc.wait(15)
-        except subprocess.TimeoutExpired:
-            print("The hotspot is still shutting down", flush=True)
-
 
 def main():
     if sys.argv[1:2] == ["--play"]:  # inside a perf test terminal
@@ -1865,6 +1961,9 @@ def main():
                          "other computer, and listen only there")
     ap.add_argument("--https", action="store_true",
                     help="encrypt, with a self-signed certificate")
+    ap.add_argument("--performance", action="store_true",
+                    help="keep the CPU at full speed while running; needs "
+                         "sudo and uses more power")
     ap.add_argument("--fps", type=int, default=60,
                     help="starting frame rate limit, up to 60 (default 60)")
     ap.add_argument("--scale", type=float, default=2,
@@ -1905,6 +2004,7 @@ def main():
     except RuntimeError as e:
         raise SystemExit(e)
     hotspot = Hotspot(a.port) if a.hotspot else None
+    cpu = cpu_performance() if a.performance else None
     screen = Screen(comp, a.fps)
     viewer = Viewer(screen)
     perf = PerfTest(comp, screen, viewer)
@@ -1937,8 +2037,9 @@ def main():
             screen.stop()
         except OSError:  # the terminal is gone, so printing fails
             pass
-        if hotspot:
-            hotspot.stop()
+        for helper in (hotspot, cpu):
+            if helper:
+                helper.stop()
 
 
 if __name__ == "__main__":

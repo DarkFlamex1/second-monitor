@@ -1,12 +1,8 @@
 # SecondMonitor
 
-Use a Mac, or any computer with a browser, as an extra screen for a Linux desktop.
+Turn a Mac, or anything with a modern browser, into an extra monitor for your Linux desktop. There's nothing to install on the other computer.
 
-- `monitor_latest.py` creates a virtual screen in Hyprland or Sway and serves it as a web page.
-- The page sends its size, and the virtual screen matches it.
-- Only changed parts of the screen are sent.
-- View only. Keyboard and mouse stay on the Linux computer.
-- The screen is removed when the page closes.
+`monitor_latest.py` adds a virtual screen to Hyprland or Sway and streams it to a web page. The screen resizes to fit the browser window, and only the parts that change are sent. It's view only, so you keep using the keyboard and mouse on your Linux computer. Close the page and the extra screen goes away.
 
 ## Requirements
 
@@ -16,38 +12,35 @@ Use a Mac, or any computer with a browser, as an extra screen for a Linux deskto
 | `--https` | `openssl` |
 | `--hotspot` | `sudo`, `bash`, `iw`, `wpa_supplicant`, `dnsmasq`, `iptables`, and a Wi-Fi card that can be client and access point at once |
 | Thunderbolt | Thunderbolt or USB4 on both computers and the cable, NetworkManager, `dnsmasq` |
+| `--performance` | `sudo`, `bash`, and a CPU with an energy preference setting |
 | Picture modes other than Exact | `libjpeg-turbo` |
-| Perf test | Hyprland, and `kitty`, `alacritty` or `foot` |
+| Performance test | Hyprland, and `kitty`, `alacritty` or `foot` |
 
-Viewer: a current browser with WebGL 2.
+The other computer only needs an up-to-date browser with WebGL 2.
 
 ## Run
 
-Start it from a terminal inside the desktop session. Open the printed address on the other computer. Ctrl+C stops it.
+Run the script from a terminal in your desktop session, then open the address it prints on the other computer. Press Ctrl+C to stop.
 
-Own Wi-Fi, no internet for the viewer:
+To connect over a Wi-Fi hotspot made by the script (the other computer won't have internet through it):
 
 ```bash
 uv run monitor_latest.py --hotspot
 ```
 
-Existing network, encrypted:
+To use the network you're already on, with encryption:
 
 ```bash
 uv run monitor_latest.py --lan --https
 ```
 
-Thunderbolt cable, after the [one-time setup](#thunderbolt):
-
-```bash
-uv run monitor_latest.py --lan 10.78.0.1 --level 1 --picture exact
-```
-
-SSH tunnel. Start the script without options, then run this on the viewer and open the printed address there:
+To use an SSH tunnel, start the script without options. Then run this on the other computer and open the printed address there:
 
 ```bash
 ssh -L 8000:localhost:8000 user@linux-ip
 ```
+
+For the fastest connection, use a [Thunderbolt cable](#thunderbolt).
 
 ## Options
 
@@ -56,6 +49,7 @@ ssh -L 8000:localhost:8000 user@linux-ip
 | `--hotspot` | off | Create the Wi-Fi network `linux-screen` and listen only on `10.77.0.1` |
 | `--lan [IP]` | off | Listen on the local network. Give an IP to choose the interface |
 | `--https` | off | Encrypt with a self-signed certificate. The browser warns once |
+| `--performance` | off | Keep the CPU at full speed while running, for less delay. See [Performance mode](#performance-mode) |
 | `--port PORT` | `8000` | Port |
 | `--fps FPS` | `60` | Starting frame rate limit, 1 to 60 |
 | `--scale SCALE` | `2` | Starting desktop scale, 0.5 to 4 |
@@ -85,27 +79,27 @@ Settings are stored in the browser.
 | Desktop scale | Size of text and windows |
 | Picture | See below |
 | Compression | Light (1), Medium (3), Strong (6), Maximum (9) |
-| Keep Wi-Fi awake | Sends small requests all the time to avoid Wi-Fi sleep delays |
+| Keep Wi-Fi awake | Pings constantly so the Wi-Fi radio doesn't doze off and add lag |
 | Frame rate limit | 10, 15, 30 or 60 fps |
 | Show statistics | Delay per stage, round trip, bandwidth and frame size |
 
 | Picture mode | Behavior |
 |---|---|
-| Exact | Every pixel exact |
-| Balanced | Text exact, pictures as JPEG quality 85 |
-| Fast | JPEG quality 60 where it is smaller |
-| Fastest | JPEG quality 35 where it is smaller |
+| Exact | Shows every pixel exactly |
+| Balanced | Keeps text exact and sends pictures as JPEG (quality 85) |
+| Fast | Uses JPEG (quality 60) wherever it's smaller |
+| Fastest | Uses JPEG (quality 35) wherever it's smaller |
 
 JPEG parts are replaced with exact pixels once they stop changing.
 
 ## Hotspot
 
-- The laptop stays on its own Wi-Fi. The viewer gets an address, no router and no DNS.
-- The firewall allows the viewer to reach the page and DHCP. Everything else is blocked.
+- Your Linux computer stays on its normal Wi-Fi. The other computer can open the page but can't get online through the hotspot.
+- The firewall blocks everything from the hotspot except the page and DHCP.
 - Stopping the script removes the hotspot and its firewall rules.
 - The hotspot uses the channel of the current Wi-Fi connection. Radar channels (52 to 144) are refused.
 
-To hold the laptop on 2.4 GHz:
+To keep the Linux computer on 2.4 GHz:
 
 ```bash
 nmcli connection modify WIFI_NAME 802-11-wireless.band bg
@@ -126,13 +120,13 @@ sudo ufw allow from 192.168.1.0/24 to any port 8000 proto tcp
 
 ## Thunderbolt
 
-A Thunderbolt cable between the two computers works as a network link. A USB-C port without Thunderbolt or USB4 usually does not.
+You can also connect the two computers directly with a Thunderbolt cable. Both need Thunderbolt or USB4, as plain USB-C usually won't work.
 
-The laptop is always `10.78.0.1` and gives the viewer an address by DHCP.
+The Linux computer is always `10.78.0.1` and gives the other computer an address by DHCP.
 
 ### Setup
 
-Once, on the laptop. Create the connection:
+You only need to do this once. On the Linux computer, create the connection:
 
 ```bash
 sudo nmcli connection add type ethernet ifname thunderbolt0 con-name tb-screen ipv4.method shared ipv4.addresses 10.78.0.1/24 ipv6.method disabled connection.autoconnect-priority 10
@@ -162,12 +156,13 @@ uv run monitor_latest.py --lan 10.78.0.1 --level 1 --picture exact
 ```
 
 - Give the IP. Plain `--lan` picks the main network, usually Wi-Fi.
-- `--level 1` compresses less, which saves CPU time. The cable has bandwidth to spare.
+- The cable is fast enough that heavy compression only wastes CPU time, so use `--level 1`.
+- Add `--performance` for less delay.
 - Without `--https` the page is not encrypted, but it is only served on the cable's address.
 
-### Problems
+### Troubleshooting
 
-Show the laptop's address on the cable:
+Check the Linux computer's address on the cable:
 
 ```bash
 ip -br addr show thunderbolt0
@@ -177,11 +172,11 @@ ip -br addr show thunderbolt0
 |---|---|
 | `thunderbolt0` does not exist | Check the cable and that both ports are Thunderbolt or USB4 |
 | `Cannot assign requested address`, or the address starts with `169.254` | `sudo nmcli connection up tb-screen` |
-| The viewer gets no `10.78.0.x` address | Check the port 67 rule, then replug the cable |
-| The viewer has an address but the page does not load | Check the port 8000 rule and the code at the end of the address |
-| The Mac loses internet while connected | Move Wi-Fi above Thunderbolt Bridge in the Mac's network service order. Shared mode also offers the laptop as a router |
+| The other computer gets no `10.78.0.x` address | Check the port 67 rule, then replug the cable |
+| The other computer has an address but the page does not load | Check the port 8000 rule and the code at the end of the address |
+| The Mac loses internet while connected | Move Wi-Fi above Thunderbolt Bridge in the Mac's network service order. The Linux computer also offers itself as a router |
 
-### Undo
+### Removing it
 
 ```bash
 sudo nmcli connection delete tb-screen
@@ -189,7 +184,15 @@ sudo ufw delete allow in on thunderbolt0 to any port 67 proto udp
 sudo ufw delete allow in on thunderbolt0 to any port 8000 proto tcp
 ```
 
-## Perf test
+## Performance mode
+
+The CPU slows down between frames to save power, which adds delay. `--performance` stops that while the script runs and restores your setting when it ends.
+
+- It asks for your `sudo` password and uses more power.
+- Plugging in or unplugging the charger may reset it. Restart the script to set it again.
+- Keep the laptop plugged in. On battery the graphics chip also runs slower.
+
+## Performance test
 
 Press `M`, then **Perf test**. It takes about 45 seconds. Leave the page visible.
 
@@ -201,7 +204,7 @@ Terminals open on the extra screen and run these steps:
 | `open` | Open four terminals |
 | `close` | Close them |
 | `typing` | One character every 80 ms |
-| `ls` | `ls -la /usr/bin` again and again |
+| `ls` | Run `ls -la /usr/bin` on repeat |
 | `scroll` | One new line every 30 ms |
 | `pages` | Scroll a full page down and up |
 | `colors` | Change every cell |
@@ -210,6 +213,8 @@ The result appears on the page and in the terminal. Two files are saved in `perf
 
 - `DATE-TIME.txt`: the summary
 - `DATE-TIME.json`: settings, Wi-Fi link, pings, spikes and every frame
+
+If the page doesn't answer within 10 seconds, the script saves its own half with `-server-only` in the name.
 
 | Column | Meaning |
 |---|---|
@@ -235,7 +240,7 @@ Times are in milliseconds. Each spike lists the stage furthest above its median.
 | `~/.local/share/mon/link-code` | Code at the end of the `--lan` and `localhost` address |
 | `~/.local/share/mon/hotspot-password` | Hotspot password |
 | `~/.local/share/mon/*.crt`, `*.key` | Certificates for `--https` |
-| `perf-logs/` | Perf test results |
+| `perf-logs/` | Performance test results |
 
 Delete the code or password file to get a new one at the next start.
 
