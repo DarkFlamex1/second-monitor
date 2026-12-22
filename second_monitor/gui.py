@@ -605,10 +605,7 @@ class Window(Adw.ApplicationWindow):
 def main(window_first):
     app = App(window_first)
     app.register()
-    if app.get_is_remote():
-        if window_first:
-            app.activate()
-        else:
-            print("The tray icon is already running")
-        return
-    app.run([])
+    if app.get_is_remote() and not window_first:
+        print("The tray icon is already running", flush=True)
+        os._exit(0)  # running it any further would open the window
+    app.run([])  # this only opens the window of one that already runs
