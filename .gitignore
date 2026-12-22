@@ -1,0 +1,7 @@
+# Perf test results: contain system, network and browser details
+perf-logs/
+
+__pycache__/
+
+# Old copy of the script
+monitor_before_hotspot.py
