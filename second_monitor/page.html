@@ -1,0 +1,454 @@
+<!doctype html><meta charset=utf-8><title>Linux screen</title>
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden;cursor:none;
+font:14px/1.4 system-ui,sans-serif;color:#f2f2f2}
+canvas{display:block;position:absolute}
+.box{position:fixed;background:#17181bf2;border:1px solid #3a3c42;
+border-radius:10px;box-sizing:border-box}
+[hidden]{display:none!important}
+#m{left:50%;bottom:32px;transform:translateX(-50%);padding:10px 16px}
+#m:empty{display:none}
+#stats{right:12px;top:12px;padding:10px 14px;width:232px;font-size:12px;
+pointer-events:none}
+#stats div{display:flex;justify-content:space-between;gap:12px}
+#stats span:last-child{font-variant-numeric:tabular-nums}
+#stats span:first-child{color:#a9acb4}
+#menu{left:50%;top:50%;transform:translate(-50%,-50%);width:360px;
+max-width:calc(100vw - 24px);max-height:calc(100vh - 24px);overflow:auto;
+padding:20px;cursor:default}
+#menu h1{font-size:16px;margin:0 0 14px}
+#menu label{display:flex;align-items:center;justify-content:space-between;
+gap:16px;min-height:40px}
+#menu select,#menu input[type=number],#menu button{font:inherit;color:inherit;
+background:#26282d;border:1px solid #4a4d55;border-radius:6px;height:32px;
+padding:0 10px;box-sizing:border-box}
+#menu select{width:190px;flex:none}
+#menu input[type=number]{width:84px}
+#menu input[type=checkbox]{width:18px;height:18px;accent-color:#6ea8fe}
+#menu :focus-visible{outline:2px solid #6ea8fe;outline-offset:1px}
+#custom{display:flex;gap:8px;align-items:center;justify-content:flex-end;
+padding:4px 0 8px}
+.hint{margin:-4px 0 6px;color:#a9acb4;font-size:12px}
+#note{color:#a9acb4;font-size:12px;margin:6px 0 16px}
+#perf{left:50%;top:50%;transform:translate(-50%,-50%);padding:16px 20px;
+max-width:calc(100vw - 24px);max-height:calc(100vh - 24px);overflow:auto;
+cursor:default}
+#perf.small{top:auto;bottom:84px;transform:translateX(-50%);padding:10px 16px}
+#perf pre{font:12px/1.5 ui-monospace,Menlo,monospace;margin:0 0 12px}
+#perf.small pre{margin:0}
+#perf button{font:inherit;color:inherit;background:#26282d;cursor:pointer;
+border:1px solid #4a4d55;border-radius:6px;height:32px;padding:0 14px}
+#row{display:flex;gap:8px}
+#row button{flex:1;cursor:pointer}
+#row button:hover{background:#33363d}
+</style>
+<canvas id=c></canvas>
+<div id=stats class=box hidden></div>
+<div id=menu class=box role=dialog aria-label="Screen settings" hidden>
+<h1>Screen settings</h1>
+<label>Resolution <select id=res>
+<option value=match>Match this screen
+<option value=0.75>75% of this screen
+<option value=0.5>50% of this screen
+<option>3840x2160<option>2560x1600<option>2560x1440<option>1920x1200
+<option>1920x1080<option value=custom>Custom</select></label>
+<div id=custom hidden><input id=cw type=number min=320 max=8192
+aria-label=Width> × <input id=ch type=number min=320 max=8192
+aria-label=Height> <button id=apply>Apply</button></div>
+<label>Desktop scale <select id=scale></select></label>
+<label>Picture (1-4) <select id=mode>
+<option value=exact>1 Exact<option value=balanced>2 Balanced
+<option value=fast>3 Fast<option value=fastest>4 Fastest</select></label>
+<p class=hint id=modehint></p>
+<label>Compression <select id=level>
+<option value=1>Light<option value=3>Medium<option value=6>Strong
+<option value=9>Maximum</select></label>
+<label>Keep Wi-Fi awake (W) <input id=awake type=checkbox></label>
+<label>Frame rate limit <select id=fps></select></label>
+<label>Show statistics (S) <input id=showstats type=checkbox></label>
+<p id=note></p>
+<div id=row><button id=test>Perf test</button>
+<button id=full>Full screen</button><button id=reset>Reset</button>
+<button id=close>Close (M)</button></div></div>
+<div id=perf class=box hidden><pre id=perftext></pre>
+<button id=perfclose>Close</button></div>
+<div id=m class=box>Click for full screen. M for settings, S for statistics</div>
+<script>
+const $ = id => document.getElementById(id);
+const c = $('c'), m = $('m');
+const gl = c.getContext('webgl2', {alpha:false, antialias:false});
+if (!gl) m.textContent = 'This browser has no WebGL 2';
+const sh = (t, s) => { const x = gl.createShader(t); gl.shaderSource(x, s);
+  gl.compileShader(x); gl.attachShader(p, x); };
+const p = gl.createProgram();
+sh(gl.VERTEX_SHADER, `#version 300 es
+void main(){ vec2 v = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4. - 1.;
+  gl_Position = vec4(v, 0, 1); }`);
+// texelFetch copies each pixel exactly, with no filtering
+sh(gl.FRAGMENT_SHADER, `#version 300 es
+precision highp float; precision highp sampler2D;
+uniform sampler2D t; uniform int h; uniform bool bgr, flip; out vec4 o;
+void main(){ ivec2 q = ivec2(gl_FragCoord.xy); if (!flip) q.y = h - 1 - q.y;
+  vec4 v = texelFetch(t, q, 0); o = vec4(bgr ? v.bgr : v.rgb, 1); }`);
+gl.linkProgram(p); gl.useProgram(p);
+const u = n => gl.getUniformLocation(p, n);
+const uh = u('h'), ub = u('bgr'), uf = u('flip');
+let log = [], last = null, rtts = [];
+let W = 0, H = 0, S = 0, seq = -1, tex = null;
+
+// ---- settings, kept in this browser until --scale or --fps changes, or
+// shared with the app on the Linux computer when it runs
+const SHARED = __SHARED__;
+const START = {res:'match', cw:1920, ch:1200, scale:__SCALE__, fps:__FPS__,
+               stats:false, mode:'__MODE__', level:__LEVEL__, awake:true};
+const KEY = 'mon2 __SCALE__ __FPS__ __MODE__ __LEVEL__';
+const JPEG = __JPEG__;
+let set = {...START};
+try { set = {...set, ...JSON.parse(localStorage.getItem(KEY))}; } catch {}
+const save = () => {
+  try { localStorage.setItem(KEY, JSON.stringify(set)); } catch {} };
+
+let revision = -1, sending = 0;
+function take(shared) {  // the app's names and values, into ours
+  const s = shared.settings, size = s.resolution.split('x');
+  revision = shared.revision;
+  Object.assign(set, {scale:s.scale, fps:s.fps, level:s.level,
+                      mode:s.picture, awake:s.awake});
+  if (s.resolution === 'match') set.res = 'match';
+  else if (s.resolution.endsWith('%'))
+    set.res = String(parseInt(s.resolution) / 100);
+  else if ([...$('res').options].some(o => o.value === s.resolution))
+    set.res = s.resolution;
+  else { set.res = 'custom'; [set.cw, set.ch] = size.map(Number); }
+}
+function give(k) {  // one of our settings, as the app names it
+  if (k === 'mode') return {picture:set.mode};
+  if (!['res', 'cw', 'ch'].includes(k)) return {[k]:set[k]};
+  return {resolution: set.res === 'custom' ? `${set.cw}x${set.ch}`
+    : set.res === 'match' || set.res.includes('x') ? set.res
+    : set.res * 100 + '%'};
+}
+async function send(changes) {
+  sending++;
+  try {
+    const r = await fetch('settings', {method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(changes)});
+    if (!r.ok) throw 0;
+    revision = (await r.json()).revision;
+  } catch { revision = -1; }  // fetch what is really in use
+  sending--;
+}
+async function listen(headers) {  // every frame says which settings it is on
+  if (!SHARED) return;
+  if (headers.get('X-Perf') && !rec) perfTest();
+  const now = +headers.get('X-Settings');
+  if (!now || now === revision || sending) return;
+  sending++;
+  try {
+    take(await (await fetch('settings', {cache:'no-store'})).json());
+    log = []; show();
+  } catch {}
+  sending--;
+}
+if (SHARED) take(SHARED);
+
+function shape(w, h, stride) {
+  if (w === W && h === H && stride === S) return;
+  W = w; H = h; S = stride; c.width = w; c.height = h;
+  gl.deleteTexture(tex); tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, stride, h);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.viewport(0, 0, w, h);
+  place();
+}
+let zoom = 1;
+function place() {
+  if (!W) return;
+  const r = devicePixelRatio;
+  const vw = Math.round(innerWidth * r), vh = Math.round(innerHeight * r);
+  // match: one screen pixel for one Linux pixel. Other sizes fill the window.
+  zoom = Math.min(vw / W, vh / H);
+  if (set.res === 'match' && zoom >= 1 && zoom < 1.05) zoom = 1;
+  const w = Math.round(W * zoom), h = Math.round(H * zoom);
+  c.style.width = w / r + 'px'; c.style.height = h / r + 'px';
+  c.style.left = Math.floor((vw - w) / 2) / r + 'px';
+  c.style.top = Math.floor((vh - h) / 2) / r + 'px';
+  c.style.imageRendering = Number.isInteger(zoom) ? 'pixelated' : 'auto';
+  note();
+}
+const inflate = async b => new Uint8Array(await new Response(
+  new Blob([b]).stream().pipeThrough(new DecompressionStream('deflate'))
+).arrayBuffer());
+
+const unjpeg = b => createImageBitmap(new Blob([b], {type:'image/jpeg'}),
+                                      {colorSpaceConversion:'none'});
+
+let query = '', timer;
+function measure() {
+  const clamp = v => Math.min(8192, Math.max(320, Math.round(v)));
+  let w = innerWidth * devicePixelRatio, h = innerHeight * devicePixelRatio;
+  if (set.res === 'custom') { w = set.cw; h = set.ch; }
+  else if (set.res.includes('x')) [w, h] = set.res.split('x').map(Number);
+  else if (set.res !== 'match') { w *= +set.res; h *= +set.res; }
+  query = `w=${clamp(w)}&h=${clamp(h)}&scale=${set.scale}&fps=${set.fps}` +
+    `&mode=${set.mode}&level=${set.level}`;
+  place();
+}
+addEventListener('resize', () => {
+  place(); clearTimeout(timer); timer = setTimeout(measure, 300); });
+
+// ---- menu
+function options(el, values, text) {
+  if (!values.includes(set[el.id])) values.push(set[el.id]);
+  el.replaceChildren(...values.sort((a, b) => a - b)
+    .map(v => new Option(text(v), v)));
+}
+const HINTS = {
+  exact: 'Shows every pixel exactly, but pictures and video are slower.',
+  balanced: 'Keeps text sharp and compresses pictures, ' +
+    'then sharpens them when nothing is moving.',
+  fast: 'Compresses more while things move, then sharpens when they stop.',
+  fastest: 'Looks rough during movement, then sharpens when it stops.'};
+function show() {
+  if (!JPEG) set.mode = 'exact';
+  $('mode').value = set.mode; $('mode').disabled = !JPEG;
+  $('modehint').textContent = JPEG ? HINTS[set.mode]
+    : 'Other modes need libjpeg-turbo on the Linux computer.';
+  if (![...$('level').options].some(o => +o.value === set.level))
+    $('level').add(new Option('Level ' + set.level, set.level));
+  $('level').value = set.level; $('awake').checked = set.awake;
+  options($('scale'), [1, 1.25, 1.5, 1.75, 2, 2.5, 3], v => v * 100 + '%');
+  options($('fps'), [10, 15, 30, 60], v => v + ' fps');
+  $('res').value = set.res; $('scale').value = set.scale;
+  $('fps').value = set.fps; $('cw').value = set.cw; $('ch').value = set.ch;
+  $('custom').hidden = set.res !== 'custom';
+  $('showstats').checked = set.stats; $('stats').hidden = !set.stats;
+  measure();
+}
+function note() {
+  $('note').textContent = !W ? '' : `Now ${W} × ${H}. ` + (zoom === 1 ?
+    'Pixel for pixel, the sharpest setting.' :
+    `Resized to ${Math.round(zoom * 100)}% to fill the window` +
+    (Number.isInteger(zoom) ? '.' : ', so text is softer.'));
+}
+function change(k, v) {
+  set[k] = v; log = []; save(); show();
+  if (SHARED && k !== 'stats') send(give(k));
+}
+function menu(open) {
+  $('menu').hidden = !open;
+  document.body.style.cursor = open ? 'default' : '';
+  if (open) $('res').focus(); else document.activeElement.blur();
+}
+$('res').onchange = e => change('res', e.target.value);
+$('scale').onchange = e => change('scale', +e.target.value);
+$('fps').onchange = e => change('fps', +e.target.value);
+$('mode').onchange = e => change('mode', e.target.value);
+$('level').onchange = e => change('level', +e.target.value);
+$('awake').onchange = e => change('awake', e.target.checked);
+$('showstats').onchange = e => change('stats', e.target.checked);
+$('apply').onclick = () => {
+  const v = id => Math.min(8192, Math.max(320, Math.round(+$(id).value) || 0));
+  set.cw = v('cw'); change('ch', v('ch')); };
+$('reset').onclick = () => { set = {...START}; save(); show();
+  if (SHARED) send(Object.assign({}, ...['res', 'scale', 'fps', 'mode',
+                                         'level', 'awake'].map(give))); };
+$('close').onclick = () => menu(false);
+const full = () => document.fullscreenElement ? document.exitFullscreen()
+  : document.documentElement.requestFullscreen();
+$('full').onclick = full;
+document.addEventListener('fullscreenchange', () => $('full').textContent =
+  document.fullscreenElement ? 'Exit full screen' : 'Full screen');
+addEventListener('click', e => {
+  if ($('perf').contains(e.target)) return;
+  if ($('menu').contains(e.target)) return;
+  if (!$('menu').hidden) menu(false);
+  else if (!document.fullscreenElement) full();
+});
+addEventListener('keydown', e => {
+  if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
+  const k = e.key.toLowerCase();
+  if (k === 'm') menu($('menu').hidden);
+  else if (k === 's') change('stats', !set.stats);
+  else if (k === 'w') change('awake', !set.awake);
+  else if ('1234'.includes(k) && e.target.type !== 'number')
+    { if (JPEG) change('mode', Object.keys(HINTS)[k - 1]); }
+  else if (k === 'escape') menu(false);
+  else if (k === 'enter' && (e.target === $('cw') || e.target === $('ch')))
+    $('apply').click();
+  else return;
+  e.preventDefault();
+});
+
+// ---- statistics over the last few seconds
+const SPAN = 3000;
+function stats() {
+  if (!set.stats) return;
+  const now = performance.now();
+  log = log.filter(f => now - f.at < SPAN);
+  rtts = rtts.filter(f => now - f.at < SPAN);
+  const moving = log.filter(f => !f.refine);
+  if (moving.length) {
+    last = {worst: Math.max(...moving.map(f => f.delay))};
+    for (const k of ['delay', 'cap', 'wait', 'pack', 'net', 'draw', 'size',
+                     'part'])
+      last[k] = moving.reduce((a, f) => a + f[k], 0) / moving.length;
+  }
+  const trip = rtts.map(f => f.ms);
+  const ms = v => last ? v.toFixed(1) + ' ms' : '–';
+  const l = last || {};
+  const rows = [
+    ['Frame rate', moving.length ? (moving.length * 1000 / SPAN).toFixed(0)
+      + ' fps' : 'idle, no changes'],
+    ['Total delay', ms(l.delay)],
+    ['  Worst', ms(l.worst)],
+    ['  Capture', ms(l.cap)],
+    ['  Waiting to send', ms(l.wait)],
+    ['  Compress', ms(l.pack)],
+    ['  Network', ms(l.net)],
+    ['  Unpack and draw', ms(l.draw)],
+    ['Wi-Fi round trip', trip.length ? (trip.reduce((a, b) => a + b, 0) /
+      trip.length).toFixed(0) + ' ms, worst ' + Math.max(...trip).toFixed(0)
+      : '–'],
+    ['Bandwidth', (log.reduce((a, f) => a + f.size, 0) * 8e-3 / SPAN).toFixed(1)
+      + ' Mbit/s'],
+    ['Frame size', last ? (l.size / 1024).toFixed(0) + ' KB' : '–'],
+    ['Screen changed', last ? (l.part * 100).toFixed(0) + '%' : '–'],
+    ['Resolution', `${W} × ${H}`],
+    ['Desktop scale', Math.round(set.scale * 100) + '%'],
+    ['Picture', set.mode + (zoom === 1 ? ', 1:1'
+      : `, shown at ${Math.round(zoom * 100)}%`)],
+    ['Exact right now', Math.floor(100 - jpegPart * 100) + '%'],
+    ['Wi-Fi kept awake', set.awake ? 'yes' : 'no']];
+  $('stats').replaceChildren(...rows.map(([a, b]) => {
+    const d = document.createElement('div');
+    for (const t of [a, b]) {
+      const s = document.createElement('span'); s.textContent = t; d.append(s);
+    }
+    if (a[0] === ' ') d.style.paddingLeft = '10px';
+    return d;
+  }));
+}
+let shown = false, jpegPart = 0;
+setInterval(stats, 500);
+show();
+setTimeout(() => { shown = true; m.textContent = ''; }, 6000);
+
+async function loop() {
+  for (;;) {
+    try {
+      const t0 = performance.now();
+      const r = await fetch(`frame?seq=${seq}&${query}`, {cache:'no-store'});
+      if (!r.ok) throw 0;
+      const b = await r.arrayBuffer(), t1 = performance.now();
+      follow(); listen(r.headers);
+      if (shown) m.textContent = '';
+      if (!b.byteLength) continue;
+      const d = new DataView(b), g = i => d.getUint32(i, true), jobs = [];
+      const f = i => d.getFloat32(i, true);
+      for (let i = 44; i < b.byteLength;) {
+        const box = [g(i), g(i + 4), g(i + 8), g(i + 12)], len = g(i + 20);
+        const z = new Uint8Array(b, i + 24, len);
+        jobs.push((g(i + 16) ? unjpeg(z) : inflate(z)).then(a => [box, a]));
+        i += 24 + len;
+      }
+      const parts = await Promise.all(jobs);
+      shape(g(4), g(8), g(12));
+      let area = 0;
+      for (const [box, a] of parts) {
+        area += box[2] * box[3];
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, ...box,
+                         gl.RGBA, gl.UNSIGNED_BYTE, a);
+        if (a.close) a.close();
+      }
+      gl.uniform1i(uh, H); gl.uniform1i(ub, g(16) & 1);
+      gl.uniform1i(uf, g(16) >> 1 & 1);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      seq = g(0);
+      const at = performance.now(), wait = f(20), pack = f(24);
+      const cap = f(32); jpegPart = f(36);
+      const net = Math.max(0, t1 - t0 - f(28)), draw = at - t1;
+      if (rec) rec.frames.push({id: g(40), net, draw});
+      log.push({at, cap, wait, pack, net, draw, refine: g(16) & 4,
+                delay: cap + wait + pack + net + draw,
+                size: b.byteLength, part: area / (W * H)});
+      if (log.length > 400) log.shift();
+    } catch (e) {
+      seq = -1; m.textContent = 'Reconnecting…';
+      await new Promise(r => setTimeout(r, 1000));
+    }
+  }
+}
+async function alive() {  // never finishes; it ends when this page closes
+  for (;;) {
+    try { await (await fetch('alive', {cache:'no-store'})).text(); } catch {}
+    await new Promise(r => setTimeout(r, 1000));
+  }
+}
+async function ping() {
+  // Wi-Fi radios doze between packets and then answer late. A steady trickle
+  // of tiny requests keeps both ends awake, and measures the round trip.
+  for (;;) {
+    const t = performance.now();
+    try {
+      await (await fetch('ping', {cache:'no-store'})).text();
+      const at = performance.now(); rtts.push({at, ms: at - t});
+      if (rec) rec.pings.push({step: rec.step, ms: at - t});
+      if (rtts.length > 400) rtts.shift();
+    } catch {}
+    await new Promise(r => setTimeout(r, set.awake && !document.hidden
+      ? 20 : 1000));
+  }
+}
+// ---- perf test: Linux drives its terminals, this page adds its timings
+let rec = null;
+const post = async (path, body = {}) => (await fetch('perf/' + path, {
+  method:'POST', headers:{'Content-Type':'application/json'},
+  body:JSON.stringify(body)})).json();
+function perfBox(text, small) {
+  $('perftext').textContent = text; $('perf').hidden = false;
+  $('perf').classList.toggle('small', small);
+  $('perfclose').hidden = small;
+  document.body.style.cursor = small ? '' : 'default';
+}
+async function follow() {
+  // Called by a timer and by every frame reply, so that neither a stopped
+  // timer nor a lost request can leave the test hanging.
+  const now = performance.now(), mine = rec;
+  if (!mine || !mine.done || now - (mine.asked || 0) < 250) return;
+  mine.asked = now;
+  try {
+    const state = await post('state');
+    if (rec !== mine) return;
+    if (!state.running) return mine.done();
+    mine.step = state.step;
+    perfBox(`Perf test: ${state.step}, ${Math.max(0,
+      Math.ceil((mine.end - performance.now()) / 1000))} s left`, true);
+  } catch {}
+}
+setInterval(follow, 300);
+async function perfTest() {
+  if (rec) return;
+  menu(false);
+  rec = {frames:[], pings:[], step:'idle', settings:{...set, width:W,
+         height:H, browser:navigator.userAgent}};
+  try {
+    const go = await post('start');
+    if (go.error) throw go.error;
+    rec.end = performance.now() + go.seconds * 1000;
+    await new Promise(done => { rec.done = done; follow(); });
+    const done = await post('finish', rec);
+    perfBox(done.text || done.error, false);
+  } catch (e) { perfBox('Perf test failed: ' + e, false); }
+  rec = null;
+}
+$('test').onclick = perfTest;
+$('perfclose').onclick = () => { $('perf').hidden = true;
+  document.body.style.cursor = ''; };
+alive(); ping();
+c.addEventListener('webglcontextlost', () => location.reload());
+if (gl) loop();
+</script>

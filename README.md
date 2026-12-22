@@ -2,13 +2,19 @@
 
 Turn a Mac, or anything with a modern browser, into an extra monitor for your Linux desktop. There's nothing to install on the other computer.
 
-`monitor_latest.py` adds a virtual screen to Hyprland or Sway and streams it to a web page. The screen resizes to fit the browser window, and only the parts that change are sent. It's view only, so you keep using the keyboard and mouse on your Linux computer. Close the page and the extra screen goes away.
+It adds a virtual screen to Hyprland or Sway and streams it to a web page. The screen resizes to fit the browser window, and only the parts that change are sent. It's view only, so you keep using the keyboard and mouse on your Linux computer. Close the page and the extra screen goes away.
+
+There are two ways to run it:
+
+- **The app**: a tray icon, a settings window and the `second-monitor` command.
+- **The plain script**: `monitor_latest.py`, which runs in a terminal and needs nothing but Python 3.9.
 
 ## Requirements
 
 | For | Needs |
 |---|---|
-| Running | Linux, Hyprland or Sway, `uv` or Python 3.9+ |
+| The app | Linux, Hyprland or Sway, systemd, Python 3.11+, GTK 4, libadwaita, `python-gobject`, polkit. `qrencode` for QR codes |
+| The plain script | Linux, Hyprland or Sway, `uv` or Python 3.9+, and the `second_monitor` folder beside it |
 | `--https` | `openssl` |
 | `--hotspot` | `sudo`, `bash`, `iw`, `wpa_supplicant`, `dnsmasq`, `iptables`, and a Wi-Fi card that can be client and access point at once |
 | Thunderbolt | Thunderbolt or USB4 on both computers and the cable, NetworkManager, `dnsmasq` |
@@ -18,7 +24,69 @@ Turn a Mac, or anything with a modern browser, into an extra monitor for your Li
 
 The other computer only needs an up-to-date browser with WebGL 2.
 
-## Run
+## The app
+
+### Install
+
+On Arch and its relatives:
+
+```bash
+cd packaging && makepkg -si
+```
+
+Or run `./second-monitor` from this folder without installing. Then password prompts show a file path instead of a proper text, and the examples below need `./` in front.
+
+### Tray and window
+
+Open **Second Monitor** from your launcher, or run:
+
+```bash
+second-monitor tray
+```
+
+Click the icon for the settings window, or right-click it for the menu. To always have it, turn on **System > Start at login**.
+
+The tray needs a bar that shows tray icons, such as Noctalia or Waybar.
+
+To toggle the screen with a key in Hyprland, add one of these to your config:
+
+```lua
+hl.bind("SUPER + F9", hl.dsp.exec_cmd("second-monitor toggle"))
+```
+
+```ini
+bind = SUPER, F9, exec, second-monitor toggle
+```
+
+If your Hyprland config reacts to new monitors, for example to dock, have it ignore the one called `mac`.
+
+### Commands
+
+```bash
+second-monitor on --via thunderbolt
+```
+
+| Command | Action |
+|---|---|
+| `on [--via local\|lan\|hotspot\|thunderbolt]` | Make the screen available. The connection is remembered |
+| `off`, `toggle` | Remove the screen and stop listening, or switch |
+| `status` | Show the address, Wi-Fi password and screen size |
+| `set [NAME] [VALUE]` | List or change settings |
+| `thunderbolt setup\|remove` | [Set up the cable](#thunderbolt), or undo that |
+| `tray`, `settings` | Show the tray icon, or open the window |
+| `performance on\|off` | [Performance mode](#performance-mode), also while the screen is on |
+| `perf` | Run the [performance test](#performance-test) in the open page |
+| `doctor` | Check what this computer is ready for |
+| `quit` | Turn off and stop the background program |
+
+- Add `--json` to `on`, `off`, `toggle`, `status`, `set` and `performance` for use in scripts.
+- The hotspot and performance mode ask for your password in a window.
+- `via`, `address`, `port` and `https` restart the connection, and an open page reconnects. If the new settings don't work, the old ones come back.
+- `resolution`, `scale`, `fps`, `picture`, `level`, `awake` and `position` apply at once. All but `position` can also be changed in the page.
+- Everything is undone if the background program crashes. Its log is in `journalctl --user -u second-monitor`.
+- The only part that runs as root is [`helper`](helper). It does three fixed things: CPU speed, the hotspot, and the firewall rules for the cable.
+
+## The plain script
 
 Run the script from a terminal in your desktop session, then open the address it prints on the other computer. Press Ctrl+C to stop.
 
@@ -42,7 +110,7 @@ ssh -L 8000:localhost:8000 user@linux-ip
 
 For the fastest connection, use a [Thunderbolt cable](#thunderbolt).
 
-## Options
+### Options
 
 | Option | Default | Description |
 |---|---|---|
@@ -71,7 +139,7 @@ Click for full screen.
 | `1` `2` `3` `4` | Picture mode: Exact, Balanced, Fast, Fastest |
 | `Esc` | Close settings |
 
-Settings are stored in the browser.
+With the app, settings are kept on the Linux computer, and changes on either side show up on the other at once. With the plain script, each browser keeps its own.
 
 | Setting | Description |
 |---|---|
@@ -126,37 +194,32 @@ The Linux computer is always `10.78.0.1` and gives the other computer an address
 
 ### Setup
 
-You only need to do this once. On the Linux computer, create the connection:
+You only need to do this once, on the Linux computer:
 
 ```bash
-sudo nmcli connection add type ethernet ifname thunderbolt0 con-name tb-screen ipv4.method shared ipv4.addresses 10.78.0.1/24 ipv6.method disabled connection.autoconnect-priority 10
+second-monitor thunderbolt setup
 ```
 
-Allow DHCP and the page if `ufw` is active:
-
-```bash
-sudo ufw allow in on thunderbolt0 to any port 67 proto udp
-sudo ufw allow in on thunderbolt0 to any port 8000 proto tcp
-```
-
-Plug in the cable and activate the connection:
-
-```bash
-sudo nmcli connection up tb-screen
-```
+This adds a NetworkManager connection called `tb-screen`. If `ufw` is on, it also asks for your password to allow DHCP and the page on the cable. Run it again if you change the port. Then plug in the cable.
 
 On a Mac, leave System Settings > Network > Thunderbolt Bridge > Details > TCP/IP on **Using DHCP**, the default.
 
 ### Use
 
-Plug in the cable before starting the script, then run:
+Plug in the cable, then run:
+
+```bash
+second-monitor on --via thunderbolt
+```
+
+Or with the plain script:
 
 ```bash
 uv run monitor_latest.py --lan 10.78.0.1 --level 1 --picture exact
 ```
 
-- Give the IP. Plain `--lan` picks the main network, usually Wi-Fi.
-- The cable is fast enough that heavy compression only wastes CPU time, so use `--level 1`.
+- With the plain script, give the IP. Plain `--lan` picks the main network, usually Wi-Fi.
+- The cable is fast enough that heavy compression only wastes CPU time, so use level 1: `second-monitor set level 1`.
 - Add `--performance` for less delay.
 - Without `--https` the page is not encrypted, but it is only served on the cable's address.
 
@@ -172,16 +235,14 @@ ip -br addr show thunderbolt0
 |---|---|
 | `thunderbolt0` does not exist | Check the cable and that both ports are Thunderbolt or USB4 |
 | `Cannot assign requested address`, or the address starts with `169.254` | `sudo nmcli connection up tb-screen` |
-| The other computer gets no `10.78.0.x` address | Check the port 67 rule, then replug the cable |
-| The other computer has an address but the page does not load | Check the port 8000 rule and the code at the end of the address |
+| The other computer gets no `10.78.0.x` address | Run the setup again, then replug the cable |
+| The other computer has an address but the page does not load | Run the setup again, and check the code at the end of the address |
 | The Mac loses internet while connected | Move Wi-Fi above Thunderbolt Bridge in the Mac's network service order. The Linux computer also offers itself as a router |
 
 ### Removing it
 
 ```bash
-sudo nmcli connection delete tb-screen
-sudo ufw delete allow in on thunderbolt0 to any port 67 proto udp
-sudo ufw delete allow in on thunderbolt0 to any port 8000 proto tcp
+second-monitor thunderbolt remove
 ```
 
 ## Performance mode
@@ -240,9 +301,19 @@ Times are in milliseconds. Each spike lists the stage furthest above its median.
 | `~/.local/share/mon/link-code` | Code at the end of the `--lan` and `localhost` address |
 | `~/.local/share/mon/hotspot-password` | Hotspot password |
 | `~/.local/share/mon/*.crt`, `*.key` | Certificates for `--https` |
-| `perf-logs/` | Performance test results |
+| `~/.config/second-monitor/config.toml` | Settings of the app |
+| `~/.local/share/second-monitor/perf-logs/` | Performance test results of the app |
+| `perf-logs/` | Performance test results of the plain script |
 
 Delete the code or password file to get a new one at the next start.
+
+## Tests
+
+These need no packages, desktop or root:
+
+```bash
+python3 -m unittest
+```
 
 ## License
 

@@ -1,0 +1,37 @@
+# Builds from the folder this file is in. In packaging/, run: makepkg -si
+pkgname=second-monitor
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Use another computer's browser as an extra screen for Hyprland or Sway"
+arch=(any)
+url="https://github.com/DarkFlamex1/second-monitor"
+license=(MIT)
+depends=(python python-gobject gtk4 libadwaita polkit iproute2 hicolor-icon-theme)
+optdepends=('libjpeg-turbo: picture modes other than exact'
+            'openssl: HTTPS'
+            'networkmanager: Thunderbolt and hotspot'
+            'dnsmasq: Thunderbolt and hotspot'
+            'iw: hotspot'
+            'wpa_supplicant: hotspot'
+            'iptables: hotspot'
+            'ufw: firewall rules for Thunderbolt'
+            'qrencode: QR codes for the address'
+            'wl-clipboard: copying the address from the tray')
+
+package() {
+  cd "$startdir/.."
+  local lib="$pkgdir/usr/lib/second-monitor" share="$pkgdir/usr/share"
+  local id=io.github.darkflamex1.SecondMonitor
+  install -Dm755 second-monitor helper -t "$lib"
+  install -Dm644 second_monitor/*.py second_monitor/page.html \
+    -t "$lib/second_monitor"
+  python -m compileall -q -s "$pkgdir" "$lib/second_monitor"
+  install -d "$pkgdir/usr/bin"
+  ln -s ../lib/second-monitor/second-monitor "$pkgdir/usr/bin/second-monitor"
+  install -Dm644 icons/hicolor/scalable/apps/*.svg \
+    -t "$share/icons/hicolor/scalable/apps"
+  install -Dm644 "packaging/$id.desktop" -t "$share/applications"
+  install -Dm644 "packaging/$id.policy" -t "$share/polkit-1/actions"
+  install -Dm644 README.md -t "$share/doc/$pkgname"
+  install -Dm644 LICENSE -t "$share/licenses/$pkgname"
+}
