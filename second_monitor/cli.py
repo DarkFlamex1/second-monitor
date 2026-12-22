@@ -106,6 +106,7 @@ def parser():
         "value", choices=("on", "off"))
     add("thunderbolt", "set up this computer for a Thunderbolt cable, or "
         "undo that", False).add_argument("value", choices=("setup", "remove"))
+    add("perf", "measure the speed; needs the page open and visible", False)
     add("doctor", "check what this computer is ready for", False)
     add("quit", "turn off and stop the background program", False)
     add("daemon", "run the background program here", False)
@@ -122,6 +123,24 @@ def cleanup():
         print("Removed the screen that was left over", flush=True)
 
 
+def perf():
+    before = daemon.ask({"do": "status"}).get("perf", {}).get("done", 0)
+    daemon.ask({"do": "perf"})
+    last = None
+    while True:
+        s = daemon.ask({"do": "status"}).get("perf")
+        if not s:
+            raise Problem("Turned off during the test")
+        if s["done"] > before:
+            return print(s["text"])
+        if s["step"] != last and s["running"]:
+            last = s["step"]
+            print(f"Testing: {last}", file=sys.stderr)
+        elif s["error"] and not s["running"]:
+            raise Problem(s["error"])
+        time.sleep(0.3)
+
+
 def act(a):
     if a.do == "daemon":
         return daemon.main()
@@ -131,6 +150,11 @@ def act(a):
             print(f"{'ok' if works else '--'}  {name:16} " +
                   text.replace("\n", "\n" + " " * 21))
         return None
+    if a.do == "perf":
+        try:
+            return perf()
+        except ConnectionError:
+            raise Problem("Turn on and open the page first")
     if a.do == "thunderbolt":
         port = settings.load().port
         if a.value == "setup":

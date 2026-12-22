@@ -26,8 +26,13 @@ def tcp_state(sock):
         return {}
 
 
-def make_handler(base, only_host, screen, viewer, page, perf=None):
-    """Serve page() at base + "/". With only_host, refuse other names."""
+def make_handler(base, only_host, screen, viewer, page, perf=None,
+                 shared=None):
+    """Serve page() at base + "/". With only_host, refuse other names.
+
+    shared is the session when its settings are kept on this computer, and
+    None when each browser keeps its own.
+    """
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         disable_nagle_algorithm = True
@@ -38,6 +43,10 @@ def make_handler(base, only_host, screen, viewer, page, perf=None):
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("Referrer-Policy", "no-referrer")
+            if shared:  # tells the page when to fetch the settings again
+                self.send_header("X-Settings", str(shared.revision))
+                if perf and perf.wanted:
+                    self.send_header("X-Perf", "start")
             self.end_headers()
             self.wfile.write(body)
 
@@ -73,6 +82,9 @@ def make_handler(base, only_host, screen, viewer, page, perf=None):
                 return self.reply(200, "text/html; charset=utf-8", page())
             if url.path == f"{base}/ping":
                 return self.reply(200, "text/plain", b"")
+            if shared and url.path == f"{base}/settings":
+                return self.reply(200, "application/json",
+                                  json.dumps(shared.shared()).encode())
             if url.path == f"{base}/alive":
                 return self.hold()
             if url.path != f"{base}/frame":
@@ -102,7 +114,7 @@ def make_handler(base, only_host, screen, viewer, page, perf=None):
             self.reply(200, "application/octet-stream", body)
 
         def do_POST(self):
-            """Start the perf test, follow it, and take in its results."""
+            """Change settings; start, follow and finish the perf test."""
             def answer(code, value):
                 self.reply(code, "application/json",
                            json.dumps(value).encode())
@@ -117,7 +129,12 @@ def make_handler(base, only_host, screen, viewer, page, perf=None):
                 self.close_connection = True
                 return answer(403, {"error": "Refused"})
             body = self.rfile.read(int(size))
-            if path == f"{base}/perf/start":
+            if shared and path == f"{base}/settings":
+                try:
+                    answer(200, shared.change(json.loads(body)))
+                except (ValueError, Problem) as e:
+                    answer(400, {"error": str(e)})
+            elif path == f"{base}/perf/start":
                 answer(200, {"error": perf.start(),
                              "seconds": sum(s[1] + 1.2 * bool(s[2])
                                             for s in STEPS)})

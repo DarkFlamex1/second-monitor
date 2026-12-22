@@ -25,13 +25,19 @@ class Settings:
     scale: float = 2.0
     level: int = 6
     picture: str = "balanced"
+    resolution: str = "match"  # the window, a share of it, or like 1920x1200
+    position: str = "auto"
+    awake: bool = True         # keep the Wi-Fi radio from dozing
 
 
-CHOICES = {"via": VIAS, "picture": tuple(MODES)}
+CHOICES = {"via": VIAS, "picture": tuple(MODES),
+           "position": ("auto", "left", "right", "up", "down")}
 LIMITS = {"port": (1024, 65535), "fps": (1, 60), "scale": (0.5, 4),
           "level": (1, 9)}
 # changing one of these while on means starting again
 RESTART = {"via", "port", "https"}
+# what the page may change; the rest is for this computer alone
+PAGE = ("resolution", "scale", "fps", "picture", "level", "awake")
 RESTART_IF = {"address": "lan", "hotspot_name": "hotspot",
               "hotspot_password": "hotspot"}
 # the helper refuses anything else, as it writes these to a file as root
@@ -65,6 +71,13 @@ def check(name, value):
         if not isinstance(value, str) or not re.fullmatch(pattern, value) \
                 or value != value.strip():
             raise Problem(f"{name} must be {words}")
+        return value
+    if name == "resolution":
+        size = re.fullmatch(r"(\d{3,4})x(\d{3,4})", str(value))
+        if value not in ("match", "75%", "50%") and not (
+                size and all(320 <= int(n) <= 8192 for n in size.groups())):
+            raise Problem("resolution must be match, 75%, 50% or a size "
+                          "like 1920x1200, each side 320 to 8192")
         return value
     if name in CHOICES:
         if value not in CHOICES[name]:

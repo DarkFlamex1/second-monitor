@@ -17,6 +17,7 @@ from unittest import mock
 
 from second_monitor import (cli, daemon, frames, root, settings,
                             thunderbolt)
+from second_monitor.session import Session
 from second_monitor.settings import Settings
 from second_monitor.util import Problem
 from second_monitor.web import Server, make_handler
@@ -65,14 +66,17 @@ class Values(unittest.TestCase):
         for name, text, value in (
                 ("fps", "30", 30), ("scale", "1.5", 1.5), ("https", "on", True),
                 ("performance", "off", False), ("address", "", ""),
-                ("picture", "fast", "fast")):
+                ("picture", "fast", "fast"),
+                ("resolution", "75%", "75%"),
+                ("resolution", "1280x800", "1280x800")):
             self.assertEqual(settings.check(name, text), value)
 
     def test_bad(self):
         for name, value in (
                 ("fps", "0"), ("fps", "x"), ("fps", 2.5), ("fps", True),
                 ("scale", "nan"), ("port", "80"), ("https", "maybe"),
-                ("address", "1.2.3"), ("hotspot_name", ""),
+                ("address", "1.2.3"), ("resolution", "10x10"),
+                ("resolution", "9999x900"), ("hotspot_name", ""),
                 ("hotspot_name", 'a"b'), ("hotspot_password", "short"),
                 ("hotspot_password", "has space"), ("via", "smoke"), ("nothing", "1")):
             with self.subTest(name=name, value=value), \
@@ -84,7 +88,7 @@ class FakeSession:
     broken = ()                # settings.via that cannot start
     trouble = None
 
-    def __init__(self, s):
+    def __init__(self, s, on_change=None, logs=None):
         if s.via in self.broken:
             raise Problem("cannot do that")
         self.settings = s
@@ -98,8 +102,8 @@ class FakeSession:
         return {"url": "http://x", "screen": None, "wifi": None,
                 "fingerprint": None, "problem": self.trouble}
 
-    def set_performance(self, on):
-        self.cpu = on
+    def apply(self, new):
+        self.settings, self.cpu = new, new.performance
 
     def stop(self):
         self.stopped += 1
@@ -161,10 +165,10 @@ class Requests(Home):
     def test_status_answers_while_starting(self):
         go, waiting = threading.Event(), threading.Event()
 
-        def slow(s):
+        def slow(*args):
             waiting.set()
             go.wait(5)
-            return self.make(s)
+            return self.make(*args)
         self.d.make = slow
         t = threading.Thread(target=self.do, args=("on",))
         t.start()
@@ -173,6 +177,16 @@ class Requests(Home):
         go.set()
         t.join(5)
         self.assertEqual(self.do("status")["state"], "on")
+
+    def test_an_ended_page_changes_nothing(self):
+        self.do("on")
+        old = self.d.session
+        self.d.from_page(old, {"fps": 30})
+        self.assertEqual(settings.load().fps, 30)
+        self.do("off")
+        with self.assertRaises(Problem):
+            self.d.from_page(old, {"fps": 10})
+        self.assertEqual(settings.load().fps, 30)
 
     def test_unknown(self):
         with self.assertRaises(Problem):
@@ -264,6 +278,61 @@ class Stopping(unittest.TestCase):
         while threading.active_count() > before and time.monotonic() < end:
             time.sleep(0.02)
         self.assertEqual(threading.active_count(), before)
+
+
+class PageSettings(unittest.TestCase):
+    """A real web server and session, without a compositor."""
+
+    def setUp(self):
+        self.s = s = Session.__new__(Session)
+        s.settings, s.revision = Settings(), 7
+        s.on_change = lambda session, changes: session.apply(
+            settings.change(session.settings, changes))
+        screen = FakeScreen()
+        screen.show(320, 320, bytes(320 * 320 * 4))
+        s.screen, s.perf = screen, mock.Mock(wanted=False)
+        viewer = frames.Viewer(screen)
+        self.addCleanup(viewer.workers.shutdown)
+        self.server = Server(("127.0.0.1", 0), make_handler(
+            "/s", None, screen, viewer, s.page, s.perf, s))
+        self.server.start()
+        self.addCleanup(self.server.stop)
+
+    def ask(self, path, body=None, kind="application/json"):
+        c = http.client.HTTPConnection("127.0.0.1", self.server.server_port,
+                                       timeout=5)
+        self.addCleanup(c.close)
+        c.request("POST" if body is not None else "GET", "/s/" + path, body,
+                  {"Content-Type": kind} if body is not None else {})
+        r = c.getresponse()
+        return r.status, r.read(), r.headers
+
+    def test_change_reaches_both_sides(self):
+        frame = "frame?seq=-1&w=320&h=320&fps=60&level=6&mode=exact&scale=2"
+        self.assertEqual(self.ask(frame)[2]["X-Settings"], "7")
+        self.s.on_change(self.s, {"picture": "fast"})  # as from the tray
+        self.assertEqual(self.ask(frame)[2]["X-Settings"], "8")
+        self.assertEqual(json.loads(self.ask("settings")[1])["settings"]
+                         ["picture"], "fast")
+        code, body, _ = self.ask("settings", '{"scale": 1.5}')
+        self.assertEqual((code, json.loads(body)["revision"]), (200, 9))
+        self.assertEqual(self.s.settings.scale, 1.5)
+
+    def test_refused(self):
+        for body in ('{"port": 9000}', '{"hotspot_password": "aaaaaaaa"}',
+                     '{"performance": true}', '{"fps": 900}', "[]", "x"):
+            self.assertEqual(self.ask("settings", body)[0], 400, body)
+        self.assertEqual(self.ask("settings", '{"fps": 30}',
+                                  "text/plain")[0], 403)
+        self.assertEqual(self.s.settings, Settings())
+
+    def test_page_carries_settings(self):
+        self.s.on_change(self.s, {"resolution": "1280x800"})
+        page = self.s.page().decode()
+        self.assertIn('"resolution": "1280x800"', page)
+        self.assertNotIn("__", page.replace("__proto__", ""))
+        self.s.on_change = None
+        self.assertIn("const SHARED = null", self.s.page().decode())
 
 
 class RootPrompt(unittest.TestCase):

@@ -75,13 +75,14 @@ For the fastest connection, use a [Thunderbolt cable](#thunderbolt).
 | `set [NAME] [VALUE]` | List or change settings |
 | `thunderbolt setup\|remove` | [Set up the cable](#thunderbolt), or undo that |
 | `performance on\|off` | [Performance mode](#performance-mode), also while the screen is on |
+| `perf` | Run the [performance test](#performance-test) in the open page |
 | `doctor` | Check what this computer is ready for |
 | `quit` | Turn off and stop the background program |
 
 - Add `--json` to `on`, `off`, `toggle`, `status`, `set` and `performance` for use in scripts.
 - The hotspot and performance mode ask for your password in a window.
 - `via`, `address`, `port` and `https` restart the connection, and an open page reconnects. If the new settings don't work, the old ones come back.
-- `fps`, `scale`, `level` and `picture` are starting values for the page. Reload it to use them.
+- `resolution`, `scale`, `fps`, `picture`, `level`, `awake` and `position` apply at once. All but `position` can also be changed in the page.
 - Everything is undone if the background program crashes. Its log is in `journalctl --user -u second-monitor`.
 
 ## Page controls
@@ -96,7 +97,7 @@ Click for full screen.
 | `1` `2` `3` `4` | Picture mode: Exact, Balanced, Fast, Fastest |
 | `Esc` | Close settings |
 
-Settings are stored in the browser.
+With the background app, settings are kept on the Linux computer, and changes on either side show up on the other at once. With the plain script, each browser keeps its own.
 
 | Setting | Description |
 |---|---|
@@ -259,7 +260,8 @@ Times are in milliseconds. Each spike lists the stage furthest above its median.
 | `~/.local/share/mon/hotspot-password` | Hotspot password |
 | `~/.local/share/mon/*.crt`, `*.key` | Certificates for `--https` |
 | `~/.config/second-monitor/config.toml` | Settings of the background app |
-| `perf-logs/` | Performance test results |
+| `~/.local/share/second-monitor/perf-logs/` | Performance test results of the background app |
+| `perf-logs/` | Performance test results of the plain script |
 
 Delete the code or password file to get a new one at the next start.
 

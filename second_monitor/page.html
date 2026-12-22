@@ -96,7 +96,9 @@ const uh = u('h'), ub = u('bgr'), uf = u('flip');
 let log = [], last = null, rtts = [];
 let W = 0, H = 0, S = 0, seq = -1, tex = null;
 
-// ---- settings, kept in this browser until --scale or --fps changes
+// ---- settings, kept in this browser until --scale or --fps changes, or
+// shared with the app on the Linux computer when it runs
+const SHARED = __SHARED__;
 const START = {res:'match', cw:1920, ch:1200, scale:__SCALE__, fps:__FPS__,
                stats:false, mode:'__MODE__', level:__LEVEL__, awake:true};
 const KEY = 'mon2 __SCALE__ __FPS__ __MODE__ __LEVEL__';
@@ -105,6 +107,51 @@ let set = {...START};
 try { set = {...set, ...JSON.parse(localStorage.getItem(KEY))}; } catch {}
 const save = () => {
   try { localStorage.setItem(KEY, JSON.stringify(set)); } catch {} };
+
+let revision = -1, sending = 0;
+function take(shared) {  // the app's names and values, into ours
+  const s = shared.settings, size = s.resolution.split('x');
+  revision = shared.revision;
+  Object.assign(set, {scale:s.scale, fps:s.fps, level:s.level,
+                      mode:s.picture, awake:s.awake});
+  if (s.resolution === 'match') set.res = 'match';
+  else if (s.resolution.endsWith('%'))
+    set.res = String(parseInt(s.resolution) / 100);
+  else if ([...$('res').options].some(o => o.value === s.resolution))
+    set.res = s.resolution;
+  else { set.res = 'custom'; [set.cw, set.ch] = size.map(Number); }
+}
+function give(k) {  // one of our settings, as the app names it
+  if (k === 'mode') return {picture:set.mode};
+  if (!['res', 'cw', 'ch'].includes(k)) return {[k]:set[k]};
+  return {resolution: set.res === 'custom' ? `${set.cw}x${set.ch}`
+    : set.res === 'match' || set.res.includes('x') ? set.res
+    : set.res * 100 + '%'};
+}
+async function send(changes) {
+  sending++;
+  try {
+    const r = await fetch('settings', {method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(changes)});
+    if (!r.ok) throw 0;
+    revision = (await r.json()).revision;
+  } catch { revision = -1; }  // fetch what is really in use
+  sending--;
+}
+async function listen(headers) {  // every frame says which settings it is on
+  if (!SHARED) return;
+  if (headers.get('X-Perf') && !rec) perfTest();
+  const now = +headers.get('X-Settings');
+  if (!now || now === revision || sending) return;
+  sending++;
+  try {
+    take(await (await fetch('settings', {cache:'no-store'})).json());
+    log = []; show();
+  } catch {}
+  sending--;
+}
+if (SHARED) take(SHARED);
 
 function shape(w, h, stride) {
   if (w === W && h === H && stride === S) return;
@@ -187,7 +234,10 @@ function note() {
     `Resized to ${Math.round(zoom * 100)}% to fill the window` +
     (Number.isInteger(zoom) ? '.' : ', so text is softer.'));
 }
-function change(k, v) { set[k] = v; log = []; save(); show(); }
+function change(k, v) {
+  set[k] = v; log = []; save(); show();
+  if (SHARED && k !== 'stats') send(give(k));
+}
 function menu(open) {
   $('menu').hidden = !open;
   document.body.style.cursor = open ? 'default' : '';
@@ -203,7 +253,9 @@ $('showstats').onchange = e => change('stats', e.target.checked);
 $('apply').onclick = () => {
   const v = id => Math.min(8192, Math.max(320, Math.round(+$(id).value) || 0));
   set.cw = v('cw'); change('ch', v('ch')); };
-$('reset').onclick = () => { set = {...START}; save(); show(); };
+$('reset').onclick = () => { set = {...START}; save(); show();
+  if (SHARED) send(Object.assign({}, ...['res', 'scale', 'fps', 'mode',
+                                         'level', 'awake'].map(give))); };
 $('close').onclick = () => menu(false);
 const full = () => document.fullscreenElement ? document.exitFullscreen()
   : document.documentElement.requestFullscreen();
@@ -292,7 +344,7 @@ async function loop() {
       const r = await fetch(`frame?seq=${seq}&${query}`, {cache:'no-store'});
       if (!r.ok) throw 0;
       const b = await r.arrayBuffer(), t1 = performance.now();
-      follow();
+      follow(); listen(r.headers);
       if (shown) m.textContent = '';
       if (!b.byteLength) continue;
       const d = new DataView(b), g = i => d.getUint32(i, true), jobs = [];

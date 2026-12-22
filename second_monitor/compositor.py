@@ -20,6 +20,7 @@ class Hyprland:
     def __init__(self, scale):
         self.scale = scale
         self.name = "mac"
+        self.position = "auto"
 
     def create(self):
         if self.name in self.names():
@@ -36,12 +37,14 @@ class Hyprland:
 
     def resize(self, w, h):
         mode = f"{w}x{h}@60"
+        where = "auto" if self.position == "auto" else \
+            f"auto-{self.position}"
         _, out = run("hyprctl", "keyword", "monitor",
-                     f"{self.name},{mode},auto,{self.scale:.6g}")
+                     f"{self.name},{mode},{where},{self.scale:.6g}")
         if out != "ok":  # Lua configs use eval instead of keyword
             _, out2 = run("hyprctl", "eval",
                           f'hl.monitor({{output="{self.name}", mode="{mode}", '
-                          f'position="auto", scale={self.scale:.6g}}})')
+                          f'position="{where}", scale={self.scale:.6g}}})')
             if out2 != "ok":
                 print(f"Could not set the size: {out} / {out2}", flush=True)
 

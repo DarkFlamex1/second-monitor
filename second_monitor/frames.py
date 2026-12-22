@@ -37,6 +37,7 @@ class Screen:
         self.age = 0.0         # how old it was by then, in seconds
         self.last_seen = 0.0
         self.size = None
+        self.redo = False      # set the size again although it is the same
         self.size_lock = threading.Lock()
         self.attached = False
         self.stopped = False
@@ -84,11 +85,16 @@ class Screen:
             if not self.attached:
                 self.comp.create()
                 self.attached = True
-            if want != self.size:
+            if want != self.size or self.redo:
+                self.redo = False
                 self.size = want
                 w, h, self.comp.scale = want
                 self.comp.resize(w, h)
                 print(f"Screen size {w}x{h}, scale {scale:g}", flush=True)
+
+    def again(self):
+        """Have the next request set the size once more."""
+        self.redo = True
 
     def loop(self):
         wl = None

@@ -41,10 +41,13 @@ def middle(values, part=0.5):
 class PerfTest:
     """Drives terminals on the extra screen and logs how every frame did."""
 
-    def __init__(self, comp, screen, viewer):
+    def __init__(self, comp, screen, viewer, folder=None):
         self.comp, self.screen, self.viewer = comp, screen, viewer
-        self.folder = os.path.join(
+        self.folder = folder or os.path.join(
             os.path.dirname(HERE), "perf-logs")
+        self.wanted = False    # ask the page to start a test
+        self.done = 0          # finished tests, and what the last one said
+        self.text = ""
         self.lock = threading.Lock()
         self.thread = None
         self.running = False
@@ -57,6 +60,7 @@ class PerfTest:
 
     def start(self):
         """Returns an error message, or an empty string."""
+        self.wanted = False
         if not hasattr(self.comp, "launch"):
             return "The perf test needs Hyprland"
         term = next((t for t in TERMINALS if shutil.which(t)), None)
@@ -186,6 +190,8 @@ class PerfTest:
         with open(path + ".json", "w") as f:
             json.dump(data, f, default=lambda v: None)
         print(f"{text}\nLogs  {path}.txt and .json", flush=True)
+        self.text = f"{text}\n\nLogs  {path}.txt and .json"
+        self.done += 1
         return text
 
     @staticmethod

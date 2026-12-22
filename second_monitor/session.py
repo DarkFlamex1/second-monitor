@@ -1,6 +1,8 @@
 """One stretch of the extra screen being available, from on to off."""
 import errno
+import json
 import os
+import time
 
 from . import thunderbolt
 from .compositor import Hyprland, Sway
@@ -8,6 +10,7 @@ from .frames import JPEG, Screen, Viewer
 from .hotspot import HOTSPOT_IP, Hotspot
 from .perf import PerfTest
 from .root import cpu_performance
+from .settings import PAGE as PAGE_SETTINGS, Settings
 from .util import Problem, saved_code
 from .web import Server, certificate, lan_ip, make_handler
 
@@ -31,10 +34,18 @@ def compositor(scale):
 
 
 class Session:
-    """Starts everything when made, or raises Problem and leaves nothing."""
+    """Starts everything when made, or raises Problem and leaves nothing.
 
-    def __init__(self, settings):
+    With on_change, the page shares our settings, and calls it as
+    on_change(session, changes) to change them. Without, it keeps its own.
+    """
+
+    def __init__(self, settings, on_change=None, logs=None):
         self.settings = settings
+        self.on_change = on_change
+        self.logs = logs
+        # differs between sessions, so that a page which stays open notices
+        self.revision = int(time.time() * 1000)
         self.hotspot = self.cpu = self.screen = self.viewer = None
         self.perf = self.server = None
         self.fingerprint = None
@@ -47,6 +58,7 @@ class Session:
     def start(self):
         s = self.settings
         comp = compositor(s.scale)
+        comp.position = s.position
         host = "127.0.0.1"
         if s.via == "hotspot":
             host = HOTSPOT_IP
@@ -66,9 +78,10 @@ class Session:
         self.set_performance(s.performance)
         self.screen = Screen(comp, s.fps)
         self.viewer = Viewer(self.screen)
-        self.perf = PerfTest(comp, self.screen, self.viewer)
+        self.perf = PerfTest(comp, self.screen, self.viewer, self.logs)
         handler = make_handler(base, only_host, self.screen, self.viewer,
-                               self.page, self.perf)
+                               self.page, self.perf,
+                               self if self.on_change else None)
         try:
             server = Server((host, s.port), handler)
         except OSError as e:
@@ -90,12 +103,39 @@ class Session:
         self.server = server
 
     def page(self):
-        s = self.settings
-        return PAGE.replace("__SCALE__", f"{s.scale:g}").replace(
+        # shared settings travel beside the defaults, which Reset goes back to
+        s = Settings() if self.on_change else self.settings
+        shared = json.dumps(self.shared()) if self.on_change else "null"
+        return PAGE.replace("__SHARED__", shared).replace("__SCALE__", f"{s.scale:g}").replace(
             "__FPS__", str(s.fps)).replace(
             "__MODE__", s.picture if JPEG.lib else "exact").replace(
             "__LEVEL__", str(s.level)).replace(
             "__JPEG__", "true" if JPEG.lib else "false").encode()
+
+    def shared(self):
+        # the revision first: if they change now, the page just asks again
+        revision, s = self.revision, self.settings
+        return {"revision": revision,
+                "settings": {k: getattr(s, k) for k in PAGE_SETTINGS}}
+
+    def change(self, changes):
+        """Called for the page."""
+        if not isinstance(changes, dict) or set(changes) - set(PAGE_SETTINGS):
+            raise Problem("The page may not change that")
+        self.on_change(self, changes)
+        return self.shared()
+
+    def apply(self, new):
+        """Use settings that need no restart."""
+        old = self.settings
+        if new.performance != old.performance:
+            self.set_performance(new.performance)
+        if new.position != old.position:
+            self.screen.comp.position = new.position
+            self.screen.again()
+        if new != old:
+            self.settings = new
+            self.revision += 1
 
     def set_performance(self, on):
         if on and not self.cpu:
@@ -122,6 +162,8 @@ class Session:
             "wifi": {"name": self.hotspot.name, "password": self.hotspot.password,
                      "channel": self.hotspot.channel}
             if self.hotspot else None,
+            "perf": {**self.perf.state(), "done": self.perf.done,
+                     "text": self.perf.text},
             "problem": self.problem()}
 
     def stop(self):

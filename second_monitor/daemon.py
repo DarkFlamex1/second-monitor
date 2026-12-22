@@ -11,6 +11,7 @@ import signal
 import socket
 import socketserver
 import threading
+import time
 import traceback
 
 from . import settings
@@ -26,6 +27,12 @@ def socket_path():
     return os.path.join(folder, "second-monitor.sock")
 
 
+def logs_folder():
+    base = os.environ.get("XDG_DATA_HOME") or \
+        os.path.expanduser("~/.local/share")
+    return os.path.join(base, "second-monitor", "perf-logs")
+
+
 class Daemon:
     def __init__(self, make=Session):
         self.make = make
@@ -39,6 +46,8 @@ class Daemon:
         what = request.get("do")
         if what == "status":  # never waits, not even for a password prompt
             return self.status()
+        if what == "perf":
+            return self.perf()
         if what not in ("on", "off", "toggle", "set", "quit"):
             raise Problem(f"Unknown request: {what}")
         changes = request.get("changes") or {}
@@ -80,7 +89,7 @@ class Daemon:
         """Change what is on. If that fails, go back to what worked."""
         before = self.session.settings
         if not settings.restarts(before, new):
-            return self.apply(new)
+            return self.session.apply(new)
         self.off()
         try:
             self.start(new)
@@ -91,16 +100,30 @@ class Daemon:
                 raise e
             raise Problem(f"{e}\nThe old settings are back in use")
 
-    def apply(self, new):
-        """Use settings that need no restart."""
-        if new.performance != self.session.settings.performance:
-            self.session.set_performance(new.performance)
-        self.session.settings = new
+    def from_page(self, session, changes):
+        with self.lock:
+            if session is not self.session:
+                raise Problem("This connection has ended")
+            self.set(changes)
+
+    def perf(self):
+        """Have the open page start a perf test, as it takes part in it."""
+        session = self.session
+        if not session or not session.screen.attached:
+            raise Problem("Turn on and open the page first")
+        session.perf.wanted = True
+        end = time.monotonic() + 5
+        while session.perf.wanted and time.monotonic() < end:
+            time.sleep(0.05)
+        if session.perf.wanted:
+            session.perf.wanted = False
+            raise Problem("The page did not answer. Keep it open and visible")
+        return self.status()
 
     def start(self, new):
         self.state = "starting"
         try:
-            self.session = self.make(new)
+            self.session = self.make(new, self.from_page, logs_folder())
         finally:
             self.state = "on" if self.session else "off"
 
