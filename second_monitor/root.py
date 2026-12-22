@@ -1,11 +1,17 @@
 """Parts that need root, and undo themselves when we end."""
 import glob
 import os
+import shutil
 import subprocess
+
+from .util import Problem
+
+
+GRAPHICAL = False  # ask in a window instead of the terminal
 
 
 class RootHelper:
-    """A shell script run by sudo until its stdin closes.
+    """A shell script run by root until its stdin closes.
 
     That happens however this program ends, so the script can always undo
     what it did. It says "ready" once it is set up.
@@ -13,11 +19,17 @@ class RootHelper:
 
     def __init__(self, what, script, args, first=""):
         self.what = what
-        if subprocess.run(["sudo", "-v"]).returncode:
-            raise SystemExit("sudo was refused")
+        if GRAPHICAL:
+            if not shutil.which("pkexec"):
+                raise Problem(f"{what} needs the pkexec command")
+            root = ["pkexec", shutil.which("bash")]
+        else:
+            if subprocess.run(["sudo", "-v"]).returncode:
+                raise Problem("sudo was refused")
+            root = ["sudo", "-n", "bash"]
         # its own process group, so Ctrl+C reaches only us and it can clean up
         self.proc = subprocess.Popen(
-            ["sudo", "-n", "bash", "-c", script, "mon-helper", *args],
+            [*root, "-c", script, "mon-helper", *args],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
             preexec_fn=os.setpgrp)
         try:
@@ -29,7 +41,13 @@ class RootHelper:
         if line != "ready":
             rest = self.proc.stdout.read()
             self.stop()
-            raise SystemExit(f"{what}: {line or 'failed'}\n{rest}".rstrip())
+            if GRAPHICAL and self.proc.returncode in (126, 127):
+                raise Problem(f"{what}: the password prompt was cancelled "
+                              "or refused")
+            raise Problem(f"{what}: {line or 'failed'}\n{rest}".rstrip())
+
+    def alive(self):
+        return self.proc.poll() is None
 
     def stop(self):
         try:
@@ -38,6 +56,7 @@ class RootHelper:
             pass
         try:
             self.proc.wait(15)
+            self.proc.stdout.close()
         except subprocess.TimeoutExpired:
             print(f"{self.what} is still shutting down", flush=True)
 

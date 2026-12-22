@@ -53,7 +53,7 @@ class Screen:
         self.deadline = time.monotonic() + CLOSED
 
     def watch(self):
-        while True:
+        while not self.stopped:
             time.sleep(0.25)
             if self.attached and time.monotonic() > self.deadline:
                 with self.size_lock:
@@ -92,7 +92,7 @@ class Screen:
 
     def loop(self):
         wl = None
-        while True:
+        while not self.stopped:
             if not self.attached and wl:
                 wl.close()
                 wl = None
@@ -131,6 +131,8 @@ class Screen:
                     self.seq += 1
                     self.cond.notify_all()
             time.sleep(max(0, self.gap - (time.monotonic() - start)))
+        if wl:
+            wl.close()
 
     def newer(self, seq, timeout):
         with self.cond:

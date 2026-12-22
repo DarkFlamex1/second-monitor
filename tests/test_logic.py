@@ -226,7 +226,7 @@ class Web(unittest.TestCase):
         screen.show(320, 320, bytes(320 * 320 * 4))
         viewer = Viewer(screen)
         server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(
-            base, only_host, screen, viewer, b"the page"))
+            base, only_host, screen, viewer, lambda: b"the page"))
         server.daemon_threads = True
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(viewer.workers.shutdown)

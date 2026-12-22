@@ -5,12 +5,13 @@ import os
 import socket
 import ssl
 import struct
-from http.server import BaseHTTPRequestHandler
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from .frames import MODES
 from .perf import STEPS
-from .util import run
+from .util import Problem, run
 
 
 def tcp_state(sock):
@@ -26,7 +27,7 @@ def tcp_state(sock):
 
 
 def make_handler(base, only_host, screen, viewer, page, perf=None):
-    """Serve the page at base + "/". With only_host, refuse other names."""
+    """Serve page() at base + "/". With only_host, refuse other names."""
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         disable_nagle_algorithm = True
@@ -69,7 +70,7 @@ def make_handler(base, only_host, screen, viewer, page, perf=None):
                 self.send_header("Content-Length", "0")
                 return self.end_headers()
             if url.path == f"{base}/":
-                return self.reply(200, "text/html; charset=utf-8", page)
+                return self.reply(200, "text/html; charset=utf-8", page())
             if url.path == f"{base}/ping":
                 return self.reply(200, "text/plain", b"")
             if url.path == f"{base}/alive":
@@ -144,6 +145,47 @@ def make_handler(base, only_host, screen, viewer, page, perf=None):
     return Handler
 
 
+class Server(ThreadingHTTPServer):
+    """A web server that can be stopped while pages are open."""
+    daemon_threads = True
+
+    def __init__(self, *args):
+        self.open = set()
+        self.closing = False
+        self.lock = threading.Lock()
+        super().__init__(*args)
+
+    def process_request(self, request, client_address):
+        with self.lock:
+            self.open.add(request)
+        super().process_request(request, client_address)
+
+    def shutdown_request(self, request):
+        with self.lock:
+            self.open.discard(request)
+        super().shutdown_request(request)
+
+    def handle_error(self, request, client_address):
+        if not self.closing:
+            super().handle_error(request, client_address)
+
+    def start(self):
+        threading.Thread(target=self.serve_forever, args=(0.1,),
+                         daemon=True).start()
+
+    def stop(self):
+        """Also ends open connections, or their pages would never notice."""
+        self.closing = True
+        self.shutdown()
+        self.server_close()
+        with self.lock:
+            for sock in self.open:
+                try:  # not SSLSocket's own version: another thread uses it
+                    socket.socket.shutdown(sock, socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+
 def lan_ip():
     """The address this computer uses on its main network. Sends nothing."""
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
@@ -151,7 +193,7 @@ def lan_ip():
             s.connect(("192.0.2.1", 9))
             return s.getsockname()[0]
         except OSError:
-            raise SystemExit("No network found. Give the address: --lan IP")
+            raise Problem("No network found. Give this computer's address")
 
 
 def certificate(ip):
@@ -178,9 +220,9 @@ def certificate(ip):
             finally:
                 os.umask(old)
             if not ok:
-                raise SystemExit(f"openssl failed: {out}")
+                raise Problem(f"openssl failed: {out}")
     except FileNotFoundError:
-        raise SystemExit("--https needs the openssl command")
+        raise Problem("HTTPS needs the openssl command")
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.load_cert_chain(cert, key)

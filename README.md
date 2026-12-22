@@ -59,6 +59,30 @@ For the fastest connection, use a [Thunderbolt cable](#thunderbolt).
 
 `--hotspot` and `--lan` cannot be combined. Without either, the page is available on `localhost` only.
 
+## Background app
+
+`./second-monitor` does the same without keeping a terminal open. It needs Python 3.11 and systemd. This is new and still being built: there is no tray icon yet.
+
+```bash
+./second-monitor on --via thunderbolt
+```
+
+| Command | Action |
+|---|---|
+| `on [--via local\|lan\|hotspot\|thunderbolt]` | Make the screen available. The connection is remembered |
+| `off`, `toggle` | Remove the screen and stop listening, or switch |
+| `status` | Show the address, Wi-Fi password and screen size |
+| `set [NAME] [VALUE]` | List or change settings |
+| `performance on\|off` | [Performance mode](#performance-mode), also while the screen is on |
+| `doctor` | Check what this computer is ready for |
+| `quit` | Turn off and stop the background program |
+
+- Add `--json` to `on`, `off`, `toggle`, `status`, `set` and `performance` for use in scripts.
+- The hotspot and performance mode ask for your password in a window.
+- `via`, `address`, `port` and `https` restart the connection, and an open page reconnects. If the new settings don't work, the old ones come back.
+- `fps`, `scale`, `level` and `picture` are starting values for the page. Reload it to use them.
+- Everything is undone if the background program crashes. Its log is in `journalctl --user -u second-monitor`.
+
 ## Page controls
 
 Click for full screen.
@@ -240,6 +264,7 @@ Times are in milliseconds. Each spike lists the stage furthest above its median.
 | `~/.local/share/mon/link-code` | Code at the end of the `--lan` and `localhost` address |
 | `~/.local/share/mon/hotspot-password` | Hotspot password |
 | `~/.local/share/mon/*.crt`, `*.key` | Certificates for `--https` |
+| `~/.config/second-monitor/config.toml` | Settings of the background app |
 | `perf-logs/` | Performance test results |
 
 Delete the code or password file to get a new one at the next start.

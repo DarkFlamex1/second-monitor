@@ -1,21 +1,17 @@
-"""The command line program."""
+"""The plain script: turns the screen on until Ctrl+C."""
 import argparse
-import os
 import signal
-from http.server import ThreadingHTTPServer
+import threading
 
-from .compositor import Hyprland, Sway
-from .frames import JPEG, MODES, Screen, Viewer
-from .hotspot import HOTSPOT_IP, Hotspot
-from .perf import PerfTest
-from .root import cpu_performance
-from .util import saved_code
-from .web import certificate, lan_ip, make_handler
+from .frames import MODES
+from .session import Session
+from .settings import Settings
+from .util import Problem
 
 ABOUT = "Show an extra Hyprland (or Sway) screen in a browser. View only."
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser(description=ABOUT)
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--lan", nargs="?", const="auto", metavar="IP",
@@ -38,73 +34,37 @@ def main():
                          "(default 6)")
     ap.add_argument("--picture", default="balanced", choices=MODES,
                     help="starting picture mode (default balanced)")
-    a = ap.parse_args()
-
-    if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
-        comp = Hyprland(a.scale)
-    elif os.environ.get("SWAYSOCK"):
-        comp = Sway(a.scale)
-    else:
-        raise SystemExit("Run this from a terminal inside Hyprland or Sway.")
+    a = ap.parse_args(argv)
 
     if a.lan and a.hotspot:
         raise SystemExit("Use either --lan or --hotspot")
-    host = "127.0.0.1"
-    if a.hotspot:
-        host = HOTSPOT_IP
-    if a.lan:
-        host = lan_ip() if a.lan == "auto" else a.lan
     if not 0.5 <= a.scale <= 4 or not 1 <= a.fps <= 60:
         raise SystemExit("--scale must be 0.5 to 4, and --fps 1 to 60")
-    with open(os.path.join(os.path.dirname(__file__), "page.html"),
-              encoding="utf-8") as f:
-        page = f.read()
-    page = page.replace("__SCALE__", f"{a.scale:g}").replace(
-        "__FPS__", str(a.fps)).replace(
-        "__MODE__", a.picture if JPEG.lib else "exact").replace(
-        "__LEVEL__", str(a.level)).replace(
-        "__JPEG__", "true" if JPEG.lib else "false").encode()
-    # The hotspot's password already keeps others out. Elsewhere this code does.
-    base = "" if a.hotspot else "/" + saved_code("link-code", 1, 6)
-    only_host = f"{host}:{a.port}" if a.hotspot else None
-    try:
-        comp.names()
-    except RuntimeError as e:
-        raise SystemExit(e)
-    hotspot = Hotspot(a.port) if a.hotspot else None
-    cpu = cpu_performance() if a.performance else None
-    screen = Screen(comp, a.fps)
-    viewer = Viewer(screen)
-    perf = PerfTest(comp, screen, viewer)
-    server = ThreadingHTTPServer(
-        (host, a.port),
-        make_handler(base, only_host, screen, viewer, page, perf))
-    server.daemon_threads = True
-    if a.https:
-        ctx, print_ = certificate(host)
-        # the handshake runs in each connection's own thread
-        server.socket = ctx.wrap_socket(server.socket, server_side=True,
-                                        do_handshake_on_connect=False)
+    settings = Settings(
+        via="hotspot" if a.hotspot else "lan" if a.lan else "local",
+        address=a.lan if a.lan and a.lan != "auto" else "",
+        port=a.port, https=a.https, performance=a.performance, fps=a.fps,
+        scale=a.scale, level=a.level, picture=a.picture)
     stops = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
     for sig in stops:
         signal.signal(sig, signal.default_int_handler)
+    session = None
     try:
-        shown = host if a.lan or a.hotspot else "localhost"
-        scheme = "https" if a.https else "http"
-        print(f"Open  {scheme}://{shown}:{a.port}{base}", flush=True)
-        if a.https:
-            print(f"Certificate SHA-256  {print_}", flush=True)
-        server.serve_forever()
+        session = Session(settings)
+        if session.hotspot:
+            print(f"Wi-Fi  {session.status()['wifi']['name']}   password  "
+                  f"{session.hotspot.password}   "
+                  f"(channel {session.hotspot.channel})", flush=True)
+        print(f"Open  {session.url}", flush=True)
+        if session.fingerprint:
+            print(f"Certificate SHA-256  {session.fingerprint}", flush=True)
+        threading.Event().wait()
+    except Problem as e:
+        raise SystemExit(str(e))
     except KeyboardInterrupt:
         pass
     finally:
         for sig in stops:  # let the clean-up finish
             signal.signal(sig, signal.SIG_IGN)
-        try:
-            perf.stop()
-            screen.stop()
-        except OSError:  # the terminal is gone, so printing fails
-            pass
-        for helper in (hotspot, cpu):
-            if helper:
-                helper.stop()
+        if session:
+            session.stop()

@@ -5,6 +5,10 @@ import secrets
 import subprocess
 
 
+class Problem(Exception):
+    """Something the user should read, in plain words."""
+
+
 def run(*cmd):
     p = subprocess.run(cmd, capture_output=True, text=True)
     return p.returncode == 0, (p.stdout + p.stderr).strip()

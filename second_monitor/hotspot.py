@@ -5,8 +5,8 @@ import re
 import shlex
 import shutil
 
-from .root import RootHelper
-from .util import run, saved_code
+from . import root
+from .util import Problem, run, saved_code
 
 
 HOTSPOT_IP = "10.77.0.1"
@@ -187,15 +187,15 @@ class Hotspot:
     """A Wi-Fi of our own beside the normal connection, without internet."""
 
     def __init__(self, port):
-        for tool in ("sudo", "bash", "iw", "wpa_supplicant", "dnsmasq",
-                     "iptables", "ip6tables"):
+        for tool in ("pkexec" if root.GRAPHICAL else "sudo", "bash", "iw",
+                     "wpa_supplicant", "dnsmasq", "iptables", "ip6tables"):
             if not shutil.which(tool, path=os.environ.get("PATH", "") +
                                 ":/usr/sbin:/sbin"):
-                raise SystemExit(f"--hotspot needs the {tool} command")
+                raise Problem(f"The hotspot needs the {tool} command")
         ok, out = run("iw", "dev")
         state = wifi_state(out) if ok else None
         if not state:
-            raise SystemExit("No Wi-Fi interface found")
+            raise Problem("No Wi-Fi interface found")
         phy, parent, mac, ch, mhz = state
         if ch is None:
             ch, mhz = 36, 5180  # not on any Wi-Fi, so free to choose
@@ -208,13 +208,13 @@ class Hotspot:
         config = hotspot_config(HOTSPOT_NAME, password, ch, mhz)
         print("The hotspot needs root to set up Wi-Fi and the firewall",
               flush=True)
-        self.helper = RootHelper(
+        self.helper = root.RootHelper(
             "Hotspot", HOTSPOT_ROOT,
             [parent, HOTSPOT_IF, mac, HOTSPOT_IP, str(port)],
             base64.b64encode(config.encode()).decode() + "\n")
         self.stop = self.helper.stop
-        print(f"Wi-Fi  {HOTSPOT_NAME}   password  {password}   "
-              f"(channel {ch})", flush=True)
+        self.alive = self.helper.alive
+        self.password, self.channel = password, ch
 
     @staticmethod
     def check_channel(phy, parent, ch, mhz):
@@ -229,7 +229,7 @@ class Hotspot:
         ok, out = run("iw", "phy", phy, "channels")
         why = channel_problem(out, mhz) if ok else None
         if why:
-            raise SystemExit(
+            raise Problem(
                 f"The hotspot must share your Wi-Fi's channel, but channel "
                 f"{ch} {why}.\nEither set the router to channel 36-48 or "
                 f"149-161, or stay on 2.4 GHz (slower):\n{lock}")
