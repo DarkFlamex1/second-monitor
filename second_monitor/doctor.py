@@ -25,7 +25,8 @@ def pictures():
 
 
 def prompts():
-    return not missing("pkexec"), "needed by hotspot and performance"
+    return not missing("pkexec"), "pkexec is missing, which the hotspot and " \
+        "performance mode need" if missing("pkexec") else "pkexec found"
 
 
 def hotspot():
@@ -56,7 +57,8 @@ def cable():
 
 
 def https():
-    return not missing("openssl"), "needs openssl"
+    return not missing("openssl"), "openssl is missing" \
+        if missing("openssl") else "openssl found"
 
 
 def firewall():

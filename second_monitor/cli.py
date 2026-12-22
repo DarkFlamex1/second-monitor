@@ -106,6 +106,8 @@ def parser():
         "value", choices=("on", "off"))
     add("thunderbolt", "set up this computer for a Thunderbolt cable, or "
         "undo that", False).add_argument("value", choices=("setup", "remove"))
+    add("tray", "show the tray icon", False)
+    add("settings", "open the settings window", False)
     add("perf", "measure the speed; needs the page open and visible", False)
     add("doctor", "check what this computer is ready for", False)
     add("quit", "turn off and stop the background program", False)
@@ -150,6 +152,13 @@ def act(a):
             print(f"{'ok' if works else '--'}  {name:16} " +
                   text.replace("\n", "\n" + " " * 21))
         return None
+    if a.do in ("tray", "settings"):
+        try:
+            from . import gui
+        except (ImportError, ValueError) as e:
+            raise Problem(f"The window needs GTK 4, libadwaita and "
+                          f"python-gobject: {e}")
+        return gui.main(a.do == "settings")
     if a.do == "perf":
         try:
             return perf()

@@ -27,6 +27,7 @@ class Settings:
     picture: str = "balanced"
     resolution: str = "match"  # the window, a share of it, or like 1920x1200
     position: str = "auto"
+    notifications: bool = True
     awake: bool = True         # keep the Wi-Fi radio from dozing
 
 

@@ -146,6 +146,16 @@ class Daemon:
         return out
 
 
+def offline():
+    """The status while no daemon runs."""
+    try:
+        now, problem = settings.load(), None
+    except Problem as e:
+        now, problem = settings.Settings(), str(e)
+    return {"state": "off", "settings": dataclasses.asdict(now),
+            "problem": problem}
+
+
 def make_server(path, daemon):
     class Handler(socketserver.StreamRequestHandler):
         def handle(self):
