@@ -73,6 +73,7 @@ For the fastest connection, use a [Thunderbolt cable](#thunderbolt).
 | `off`, `toggle` | Remove the screen and stop listening, or switch |
 | `status` | Show the address, Wi-Fi password and screen size |
 | `set [NAME] [VALUE]` | List or change settings |
+| `thunderbolt setup\|remove` | [Set up the cable](#thunderbolt), or undo that |
 | `performance on\|off` | [Performance mode](#performance-mode), also while the screen is on |
 | `doctor` | Check what this computer is ready for |
 | `quit` | Turn off and stop the background program |
@@ -150,37 +151,32 @@ The Linux computer is always `10.78.0.1` and gives the other computer an address
 
 ### Setup
 
-You only need to do this once. On the Linux computer, create the connection:
+You only need to do this once, on the Linux computer:
 
 ```bash
-sudo nmcli connection add type ethernet ifname thunderbolt0 con-name tb-screen ipv4.method shared ipv4.addresses 10.78.0.1/24 ipv6.method disabled connection.autoconnect-priority 10
+./second-monitor thunderbolt setup
 ```
 
-Allow DHCP and the page if `ufw` is active:
-
-```bash
-sudo ufw allow in on thunderbolt0 to any port 67 proto udp
-sudo ufw allow in on thunderbolt0 to any port 8000 proto tcp
-```
-
-Plug in the cable and activate the connection:
-
-```bash
-sudo nmcli connection up tb-screen
-```
+This adds a NetworkManager connection called `tb-screen`. If `ufw` is on, it also asks for your password to allow DHCP and the page on the cable. Run it again if you change the port. Then plug in the cable.
 
 On a Mac, leave System Settings > Network > Thunderbolt Bridge > Details > TCP/IP on **Using DHCP**, the default.
 
 ### Use
 
-Plug in the cable before starting the script, then run:
+Plug in the cable, then run:
+
+```bash
+./second-monitor on --via thunderbolt
+```
+
+Or with the plain script:
 
 ```bash
 uv run monitor_latest.py --lan 10.78.0.1 --level 1 --picture exact
 ```
 
-- Give the IP. Plain `--lan` picks the main network, usually Wi-Fi.
-- The cable is fast enough that heavy compression only wastes CPU time, so use `--level 1`.
+- With the plain script, give the IP. Plain `--lan` picks the main network, usually Wi-Fi.
+- The cable is fast enough that heavy compression only wastes CPU time, so use level 1: `./second-monitor set level 1`.
 - Add `--performance` for less delay.
 - Without `--https` the page is not encrypted, but it is only served on the cable's address.
 
@@ -196,16 +192,14 @@ ip -br addr show thunderbolt0
 |---|---|
 | `thunderbolt0` does not exist | Check the cable and that both ports are Thunderbolt or USB4 |
 | `Cannot assign requested address`, or the address starts with `169.254` | `sudo nmcli connection up tb-screen` |
-| The other computer gets no `10.78.0.x` address | Check the port 67 rule, then replug the cable |
-| The other computer has an address but the page does not load | Check the port 8000 rule and the code at the end of the address |
+| The other computer gets no `10.78.0.x` address | Run the setup again, then replug the cable |
+| The other computer has an address but the page does not load | Run the setup again, and check the code at the end of the address |
 | The Mac loses internet while connected | Move Wi-Fi above Thunderbolt Bridge in the Mac's network service order. The Linux computer also offers itself as a router |
 
 ### Removing it
 
 ```bash
-sudo nmcli connection delete tb-screen
-sudo ufw delete allow in on thunderbolt0 to any port 67 proto udp
-sudo ufw delete allow in on thunderbolt0 to any port 8000 proto tcp
+./second-monitor thunderbolt remove
 ```
 
 ## Performance mode

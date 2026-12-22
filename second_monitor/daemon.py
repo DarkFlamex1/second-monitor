@@ -13,7 +13,7 @@ import socketserver
 import threading
 import traceback
 
-from . import root, settings
+from . import settings
 from .session import Session
 from .util import Problem
 
@@ -79,7 +79,7 @@ class Daemon:
     def switch(self, new):
         """Change what is on. If that fails, go back to what worked."""
         before = self.session.settings
-        if not self.restarts(new):
+        if not settings.restarts(before, new):
             return self.apply(new)
         self.off()
         try:
@@ -90,11 +90,6 @@ class Daemon:
             except Problem:
                 raise e
             raise Problem(f"{e}\nThe old settings are back in use")
-
-    def restarts(self, new):
-        now = self.session.settings
-        return any(getattr(new, k) != getattr(now, k)
-                   for k in settings.RESTART)
 
     def apply(self, new):
         """Use settings that need no restart."""
@@ -169,7 +164,6 @@ def main():
         raise Problem("The background program is already running")
     if os.path.exists(path):  # left over from a run that was killed
         os.unlink(path)
-    root.GRAPHICAL = True
     daemon = Daemon()
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, lambda *_: daemon.quit.set())

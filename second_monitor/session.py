@@ -5,7 +5,7 @@ import os
 from . import thunderbolt
 from .compositor import Hyprland, Sway
 from .frames import JPEG, Screen, Viewer
-from .hotspot import HOTSPOT_IP, HOTSPOT_NAME, Hotspot
+from .hotspot import HOTSPOT_IP, Hotspot
 from .perf import PerfTest
 from .root import cpu_performance
 from .util import Problem, saved_code
@@ -50,7 +50,8 @@ class Session:
         host = "127.0.0.1"
         if s.via == "hotspot":
             host = HOTSPOT_IP
-            self.hotspot = Hotspot(s.port)
+            self.hotspot = Hotspot(s.port, s.hotspot_name,
+                                   s.hotspot_password)
         elif s.via == "thunderbolt":
             host = thunderbolt.CABLE_IP
             thunderbolt.connect()
@@ -118,7 +119,7 @@ class Session:
             "url": self.url, "fingerprint": self.fingerprint,
             "screen": {"width": size[0], "height": size[1],
                        "scale": size[2]} if size else None,
-            "wifi": {"name": HOTSPOT_NAME, "password": self.hotspot.password,
+            "wifi": {"name": self.hotspot.name, "password": self.hotspot.password,
                      "channel": self.hotspot.channel}
             if self.hotspot else None,
             "problem": self.problem()}

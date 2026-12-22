@@ -1,6 +1,5 @@
 """Checks what this computer is ready for. Changes nothing."""
 import os
-import re
 import shutil
 
 from . import thunderbolt
@@ -49,7 +48,7 @@ def cable():
     if missing("nmcli"):
         return False, "NetworkManager is missing"
     if not thunderbolt.known():
-        return False, "not set up, see Thunderbolt > Setup in the README"
+        return False, "not set up, run: second-monitor thunderbolt setup"
     if not thunderbolt.plugged():
         return False, "set up, but no cable is plugged in"
     return True, "connected" if thunderbolt.have_address() else \
@@ -61,14 +60,9 @@ def https():
 
 
 def firewall():
-    """Reading the rules needs root, so this can only remind."""
-    try:
-        with open("/etc/ufw/ufw.conf") as f:
-            on = re.search(r"^ENABLED=yes", f.read(), re.M)
-    except OSError:
-        on = None
-    return True, "ufw is on: allow the port for lan and thunderbolt" \
-        if on else "ufw is not on"
+    return True, "ufw is on: thunderbolt setup allows the cable, but lan " \
+        "needs its own rule, see the README" \
+        if thunderbolt.firewall_on() else "ufw is not on"
 
 
 CHECKS = [("Desktop", desktop), ("Pictures", pictures),

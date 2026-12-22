@@ -3,6 +3,7 @@ import dataclasses
 import ipaddress
 import json
 import os
+import re
 import tempfile
 
 from .frames import MODES
@@ -17,6 +18,8 @@ class Settings:
     address: str = ""          # for lan; empty finds it
     port: int = 8000
     https: bool = False
+    hotspot_name: str = "linux-screen"
+    hotspot_password: str = ""  # empty uses a generated one
     performance: bool = False
     fps: int = 60
     scale: float = 2.0
@@ -28,7 +31,14 @@ CHOICES = {"via": VIAS, "picture": tuple(MODES)}
 LIMITS = {"port": (1024, 65535), "fps": (1, 60), "scale": (0.5, 4),
           "level": (1, 9)}
 # changing one of these while on means starting again
-RESTART = {"via", "address", "port", "https"}
+RESTART = {"via", "port", "https"}
+RESTART_IF = {"address": "lan", "hotspot_name": "hotspot",
+              "hotspot_password": "hotspot"}
+# the helper refuses anything else, as it writes these to a file as root
+TEXTS = {"hotspot_name": (r"[A-Za-z0-9 ._-]{1,32}",
+                          "1 to 32 letters, digits, spaces or . _ -"),
+         "hotspot_password": (r"([A-Za-z0-9._-]{8,63})?",
+                              "8 to 63 letters, digits or . _ -, or empty")}
 WORDS = {"on": True, "true": True, "yes": True,
          "off": False, "false": False, "no": False}
 KINDS = {f.name: type(f.default) for f in dataclasses.fields(Settings)}
@@ -50,6 +60,12 @@ def check(name, value):
             return str(ipaddress.IPv4Address(value)) if value else ""
         except ValueError:
             raise Problem("address must be an IPv4 address, or empty")
+    if name in TEXTS:
+        pattern, words = TEXTS[name]
+        if not isinstance(value, str) or not re.fullmatch(pattern, value) \
+                or value != value.strip():
+            raise Problem(f"{name} must be {words}")
+        return value
     if name in CHOICES:
         if value not in CHOICES[name]:
             raise Problem(f"{name} must be one of: "
@@ -71,6 +87,12 @@ def check(name, value):
 def change(settings, changes):
     return dataclasses.replace(
         settings, **{k: check(k, v) for k, v in changes.items()})
+
+
+def restarts(old, new):
+    """Does going from old to new settings mean starting again?"""
+    return any(getattr(old, k) != getattr(new, k) for k in
+               RESTART | {k for k, v in RESTART_IF.items() if new.via == v})
 
 
 def path():

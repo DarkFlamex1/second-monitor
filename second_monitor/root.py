@@ -8,28 +8,38 @@ from .util import Problem
 
 
 GRAPHICAL = False  # ask in a window instead of the terminal
+HELPER = os.path.join(os.path.dirname(os.path.dirname(
+    os.path.abspath(__file__))), "helper")
+
+
+def helper_command():
+    """An installed helper runs as itself, which gives the password prompt a
+    proper text. From a source folder it needs bash, and shows its path."""
+    if os.stat(HELPER).st_uid == 0:
+        return [HELPER]
+    return [shutil.which("bash"), "-p", HELPER]
 
 
 class RootHelper:
-    """A shell script run by root until its stdin closes.
+    """One action of the helper script, run by root until its stdin closes.
 
     That happens however this program ends, so the script can always undo
     what it did. It says "ready" once it is set up.
     """
 
-    def __init__(self, what, script, args, first=""):
+    def __init__(self, what, args, first=""):
         self.what = what
         if GRAPHICAL:
             if not shutil.which("pkexec"):
                 raise Problem(f"{what} needs the pkexec command")
-            root = ["pkexec", shutil.which("bash")]
+            root = ["pkexec"]
         else:
             if subprocess.run(["sudo", "-v"]).returncode:
                 raise Problem("sudo was refused")
-            root = ["sudo", "-n", "bash"]
+            root = ["sudo", "-n"]
         # its own process group, so Ctrl+C reaches only us and it can clean up
         self.proc = subprocess.Popen(
-            [*root, "-c", script, "mon-helper", *args],
+            [*root, *helper_command(), *args],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
             preexec_fn=os.setpgrp)
         try:
@@ -62,29 +72,6 @@ class RootHelper:
 
 
 CPU_FOLDER = "/sys/devices/system/cpu"
-CPU_ROOT = r"""
-set -u
-files=("$1"/cpu[0-9]*/cpufreq/energy_performance_preference)
-old=()
-restore() {
-  trap '' INT TERM HUP
-  for i in "${!old[@]}"; do
-    # leave it alone if something else changed it meanwhile
-    [ "$(cat "${files[i]}")" != performance ] ||
-      echo "${old[i]}" > "${files[i]}"
-  done
-} 2>/dev/null
-trap restore EXIT
-trap 'exit 1' INT TERM HUP
-for i in "${!files[@]}"; do
-  now=$(cat "${files[i]}") || { echo "error could not read it"; exit 1; }
-  old[i]=$now
-  echo performance 2>/dev/null > "${files[i]}" ||
-    { echo "error could not change it"; exit 1; }
-done
-echo ready
-cat >/dev/null
-"""
 
 
 def cpu_performance():
@@ -101,7 +88,7 @@ def cpu_performance():
         print("CPU mode: already performance, left as it is", flush=True)
         return None
     print("Changing the CPU mode needs root", flush=True)
-    helper = RootHelper("CPU mode", CPU_ROOT, [CPU_FOLDER])
+    helper = RootHelper("CPU mode", ["cpu"])
     print(f"CPU mode: performance, back to {', '.join(sorted(now))} "
           "at the end", flush=True)
     return helper

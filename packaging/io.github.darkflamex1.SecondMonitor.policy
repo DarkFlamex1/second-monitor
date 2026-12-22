@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>SecondMonitor</vendor>
+  <icon_name>second-monitor</icon_name>
+  <action id="io.github.darkflamex1.SecondMonitor.cpu">
+    <description>Keep the CPU at full speed for the second monitor</description>
+    <message>Your password is needed to keep the CPU at full speed while the second monitor is on</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/second-monitor/helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">cpu</annotate>
+  </action>
+  <action id="io.github.darkflamex1.SecondMonitor.hotspot">
+    <description>Create a Wi-Fi hotspot for the second monitor</description>
+    <message>Your password is needed to create the second monitor's Wi-Fi hotspot</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/second-monitor/helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">hotspot</annotate>
+  </action>
+  <action id="io.github.darkflamex1.SecondMonitor.firewall">
+    <description>Change the firewall for the second monitor's cable</description>
+    <message>Your password is needed to change the firewall rules for the Thunderbolt cable</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/second-monitor/helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">firewall</annotate>
+  </action>
+</policyconfig>

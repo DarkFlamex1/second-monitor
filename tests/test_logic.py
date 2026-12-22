@@ -18,8 +18,7 @@ from unittest import mock
 from second_monitor import frames, util
 from second_monitor.compositor import fit
 from second_monitor.frames import Viewer
-from second_monitor.hotspot import (channel_problem, hotspot_config,
-                                    wifi_state)
+from second_monitor.hotspot import channel_problem, wifi_state
 from second_monitor.perf import PerfTest, middle
 from second_monitor.web import make_handler
 
@@ -81,12 +80,6 @@ class Wifi(unittest.TestCase):
         self.assertIn("radar", channel_problem(CHANNELS, 5260))
         self.assertIn("hosting", channel_problem(CHANNELS, 5745))
         self.assertIn("not allowed here", channel_problem(CHANNELS, 9999))
-
-    def test_config_width(self):
-        self.assertIn("vht_center_freq1=5210",
-                      hotspot_config("n", "p", 40, 5200))
-        self.assertIn("ht40=-1", hotspot_config("n", "p", 40, 5200))
-        self.assertNotIn("vht", hotspot_config("n", "p", 6, 2437))
 
 
 class Codes(unittest.TestCase):

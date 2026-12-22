@@ -7,7 +7,7 @@ import shutil
 import sys
 import time
 
-from . import app, daemon, doctor, session, settings
+from . import app, daemon, doctor, root, session, settings, thunderbolt
 from .util import Problem, run
 
 UNIT = "second-monitor"
@@ -104,6 +104,8 @@ def parser():
     p.add_argument("value", nargs="?")
     add("performance", "keep the CPU at full speed while on").add_argument(
         "value", choices=("on", "off"))
+    add("thunderbolt", "set up this computer for a Thunderbolt cable, or "
+        "undo that", False).add_argument("value", choices=("setup", "remove"))
     add("doctor", "check what this computer is ready for", False)
     add("quit", "turn off and stop the background program", False)
     add("daemon", "run the background program here", False)
@@ -129,6 +131,14 @@ def act(a):
             print(f"{'ok' if works else '--'}  {name:16} " +
                   text.replace("\n", "\n" + " " * 21))
         return None
+    if a.do == "thunderbolt":
+        port = settings.load().port
+        if a.value == "setup":
+            thunderbolt.setup(port)
+            return print("Thunderbolt is set up" + (
+                "" if thunderbolt.plugged() else ". Now plug in the cable"))
+        thunderbolt.remove(port)
+        return print("Thunderbolt is no longer set up")
     if a.do in ("status", "off", "quit"):  # no need to start it for these
         try:
             answer = daemon.ask({"do": a.do})
@@ -157,6 +167,7 @@ def act(a):
 
 def main(argv=None):
     try:
+        root.GRAPHICAL = True
         if (argv or sys.argv[1:]) == ["cleanup"]:
             return cleanup()
         act(parser().parse_args(argv))

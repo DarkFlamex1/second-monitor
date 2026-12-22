@@ -1,5 +1,4 @@
 """A separate Wi-Fi network for the other computer."""
-import base64
 import os
 import re
 import shlex
@@ -11,123 +10,6 @@ from .util import Problem, run, saved_code
 
 HOTSPOT_IP = "10.77.0.1"
 HOTSPOT_IF = "monap"
-HOTSPOT_NAME = "linux-screen"
-
-# Runs as root. It lives until its stdin closes, which happens however this
-# program ends, and then undoes everything. Nothing here survives a reboot.
-HOTSPOT_ROOT = r"""
-set -eu
-export PATH=/usr/sbin:/usr/bin:/sbin:/bin
-parent=$1 ifc=$2 mac=$3 ip=$4 port=$5
-nm=/run/NetworkManager/conf.d/90-mon.conf
-dir= wpa= dhcp= saving=
-
-unhook() {  # remove our firewall chains
-  for t in iptables ip6tables; do
-    for c in INPUT FORWARD; do
-      while $t -w -D $c -i $ifc -j MON_$c; do :; done
-    done
-    while $t -w -D FORWARD -o $ifc -j DROP; do :; done
-    for c in INPUT FORWARD; do $t -w -F MON_$c; $t -w -X MON_$c; done
-  done
-} 2>/dev/null
-
-reload() { nmcli general reload conf >/dev/null 2>&1 || true; }
-
-cleanup() {
-  trap '' INT TERM HUP
-  set +e
-  [ -z "$dhcp" ] || kill $dhcp
-  [ -z "$wpa" ] || kill $wpa
-  wait
-  iw dev $ifc del
-  [ -z "$saving" ] || iw dev $parent set power_save on
-  unhook
-  rm -f $nm
-  reload
-  [ -z "$dir" ] || rm -rf "$dir"
-} 2>/dev/null
-
-fail() {
-  echo "error $1"
-  [ ! -s "$dir/log" ] || tail -n 8 "$dir/log"
-  exit 1
-}
-
-read -r config64
-umask 077
-trap cleanup EXIT
-trap 'exit 1' INT TERM HUP
-dir=$(mktemp -d /run/mon.XXXXXX)
-iw dev $ifc del 2>/dev/null || true  # left over from a run that was killed
-unhook || true
-
-# keep NetworkManager away from the new interface
-if [ -d /run/NetworkManager ]; then
-  mkdir -p -m 755 /run/NetworkManager/conf.d
-  printf '[device-mon]\nmatch-device=interface-name:%s\nmanaged=0\n' \
-    $ifc > $nm
-  chmod 644 $nm
-  reload
-fi
-
-# The other computer reaches the page and an address, nothing else: no other
-# service here, and nothing beyond this computer.
-fw() { $t -w "$@" 2>>"$dir/log" || fail "could not set up the firewall"; }
-for t in iptables ip6tables; do
-  fw -N MON_INPUT
-  fw -N MON_FORWARD
-  if [ $t = iptables ]; then
-    fw -A MON_INPUT -p tcp -d $ip --dport $port -j ACCEPT
-    fw -A MON_INPUT -p udp --dport 67 -j ACCEPT
-  fi
-  fw -A MON_INPUT -j DROP
-  fw -A MON_FORWARD -j DROP
-  fw -I INPUT -i $ifc -j MON_INPUT
-  fw -I FORWARD -i $ifc -j MON_FORWARD
-  fw -I FORWARD -o $ifc -j DROP
-done
-
-# an access point from the start: the card allows only one client interface
-iw dev $parent interface add $ifc type __ap addr $mac 2>>"$dir/log" ||
-  fail "could not add a second Wi-Fi interface"
-echo 1 > /proc/sys/net/ipv6/conf/$ifc/disable_ipv6 2>/dev/null || true
-
-printf %s "$config64" | base64 -d > "$dir/wpa.conf"
-wpa_supplicant -i $ifc -D nl80211 -c "$dir/wpa.conf" >>"$dir/log" 2>&1 &
-wpa=$!
-n=0
-until grep -q AP-ENABLED "$dir/log"; do
-  n=$((n + 1))
-  kill -0 $wpa 2>/dev/null && [ $n -lt 75 ] ||
-    fail "the hotspot did not start"
-  sleep 0.2
-done
-ip addr add $ip/24 dev $ifc
-ip link set $ifc up
-
-# Wi-Fi delays vary a lot, which makes TCP think packets are lost and slow to a
-# crawl. BBR ignores that, and the rest helps where it is not available.
-net="${ip%.*}.0/24 dev $ifc scope link src $ip initcwnd 40 rto_min 300ms"
-modprobe tcp_bbr 2>/dev/null || true
-ip route replace $net congctl bbr 2>/dev/null ||
-  ip route replace $net 2>>"$dir/log" || true
-case $(iw dev $parent get power_save 2>/dev/null) in
-  *on) iw dev $parent set power_save off 2>/dev/null && saving=1 ;;
-esac
-
-# options 3 and 6 left empty: no router and no DNS for the other computer
-dnsmasq --keep-in-foreground --conf-file=/dev/null --port=0 \
-  --interface=$ifc --except-interface=lo --bind-interfaces \
-  --dhcp-range=${ip%.*}.10,${ip%.*}.50,1h --dhcp-option=3 --dhcp-option=6 \
-  --dhcp-authoritative --dhcp-leasefile="$dir/leases" --user=root \
-  --pid-file= --log-facility=- >>"$dir/log" 2>&1 &
-dhcp=$!
-sleep 0.5
-kill -0 $dhcp 2>/dev/null || fail "dnsmasq did not start"
-echo ready
-cat >/dev/null
-"""
 
 
 def wifi_state(text):
@@ -162,31 +44,10 @@ def channel_problem(text, mhz):
     return None
 
 
-def hotspot_config(name, password, ch, mhz):
-    wide = ""
-    mid = 5210 if 36 <= ch <= 48 else 5775 if 149 <= ch <= 161 else 0
-    if mhz > 5000 and mid:  # 80 MHz
-        side = 1 if ch in (36, 44, 149, 157) else -1
-        wide = (f"\n  ht40={side}\n  vht=1\n  max_oper_chwidth=1"
-                f"\n  vht_center_freq1={mid}")
-    return f"""ap_scan=2
-network={{
-  ssid="{name}"
-  mode=2
-  frequency={mhz}
-  key_mgmt=WPA-PSK
-  proto=RSN
-  pairwise=CCMP
-  group=CCMP
-  psk="{password}"{wide}
-}}
-"""
-
-
 class Hotspot:
     """A Wi-Fi of our own beside the normal connection, without internet."""
 
-    def __init__(self, port):
+    def __init__(self, port, name, password=""):
         for tool in ("pkexec" if root.GRAPHICAL else "sudo", "bash", "iw",
                      "wpa_supplicant", "dnsmasq", "iptables", "ip6tables"):
             if not shutil.which(tool, path=os.environ.get("PATH", "") +
@@ -196,25 +57,20 @@ class Hotspot:
         state = wifi_state(out) if ok else None
         if not state:
             raise Problem("No Wi-Fi interface found")
-        phy, parent, mac, ch, mhz = state
+        phy, parent, _, ch, mhz = state
         if ch is None:
             ch, mhz = 36, 5180  # not on any Wi-Fi, so free to choose
         else:
             self.check_channel(phy, parent, ch, mhz)
-        # same address with the "made up locally" bit flipped
-        mac = f"{int(mac[:2], 16) ^ 2:02x}{mac[2:]}"
-
-        password = saved_code("hotspot-password", 4, 4)
-        config = hotspot_config(HOTSPOT_NAME, password, ch, mhz)
+        password = password or saved_code("hotspot-password", 4, 4)
         print("The hotspot needs root to set up Wi-Fi and the firewall",
               flush=True)
         self.helper = root.RootHelper(
-            "Hotspot", HOTSPOT_ROOT,
-            [parent, HOTSPOT_IF, mac, HOTSPOT_IP, str(port)],
-            base64.b64encode(config.encode()).decode() + "\n")
+            "Hotspot", ["hotspot", parent, str(ch), str(mhz), str(port)],
+            f"{name}\n{password}\n")
         self.stop = self.helper.stop
         self.alive = self.helper.alive
-        self.password, self.channel = password, ch
+        self.name, self.password, self.channel = name, password, ch
 
     @staticmethod
     def check_channel(phy, parent, ch, mhz):

@@ -1,0 +1,229 @@
+#!/bin/bash -p
+# The only part of SecondMonitor that runs as root. It does a few fixed things
+# and checks every argument itself, as it may not trust whoever starts it.
+#
+#   helper cpu                                  CPU at full speed
+#   helper hotspot INTERFACE CHANNEL MHZ PORT   Wi-Fi; name and password on stdin
+#   helper firewall add|remove PORT             ufw rules for the cable
+#
+# The first two say "ready", then last until their stdin closes, which happens
+# however the program that started them ends. Then they undo everything.
+set -u
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+unset BASH_ENV ENV CDPATH IFS
+
+refuse() {
+  echo "error $1"
+  exit 2
+}
+
+number() {  # is $1 a plain number from $2 to $3?
+  [[ $1 =~ ^[1-9][0-9]{0,5}$ ]] && (( $1 >= $2 && $1 <= $3 ))
+}
+
+# ------------------------------------------------------------------------ cpu
+
+cpu_restore() {
+  trap '' INT TERM HUP
+  for i in "${!old[@]}"; do
+    # leave it alone if something else changed it meanwhile
+    [ "$(cat "${files[i]}")" != performance ] ||
+      echo "${old[i]}" > "${files[i]}"
+  done
+} 2>/dev/null
+
+cpu() {
+  files=(/sys/devices/system/cpu/cpu[0-9]*/cpufreq/energy_performance_preference)
+  old=()
+  trap cpu_restore EXIT
+  trap 'exit 1' INT TERM HUP
+  for i in "${!files[@]}"; do
+    now=$(cat "${files[i]}") || { echo "error could not read it"; exit 1; }
+    old[i]=$now
+    echo performance 2>/dev/null > "${files[i]}" ||
+      { echo "error could not change it"; exit 1; }
+  done
+  echo ready
+  cat >/dev/null
+}
+
+# -------------------------------------------------------------------- hotspot
+
+ifc=monap ip=10.77.0.1
+nm=/run/NetworkManager/conf.d/90-mon.conf
+dir= wpa= dhcp= saving=
+
+config() {  # name, password, channel, MHz
+  local wide= mid=0 side=-1
+  if (( $3 >= 36 && $3 <= 48 )); then mid=5210; fi
+  if (( $3 >= 149 && $3 <= 161 )); then mid=5775; fi
+  if (( $4 > 5000 && mid )); then  # 80 MHz
+    case $3 in 36|44|149|157) side=1 ;; esac
+    wide="
+  ht40=$side
+  vht=1
+  max_oper_chwidth=1
+  vht_center_freq1=$mid"
+  fi
+  cat <<END
+ap_scan=2
+network={
+  ssid="$1"
+  mode=2
+  frequency=$4
+  key_mgmt=WPA-PSK
+  proto=RSN
+  pairwise=CCMP
+  group=CCMP
+  psk="$2"$wide
+}
+END
+}
+
+unhook() {  # remove our firewall chains
+  for t in iptables ip6tables; do
+    for c in INPUT FORWARD; do
+      while $t -w -D $c -i $ifc -j MON_$c; do :; done
+    done
+    while $t -w -D FORWARD -o $ifc -j DROP; do :; done
+    for c in INPUT FORWARD; do $t -w -F MON_$c; $t -w -X MON_$c; done
+  done
+} 2>/dev/null
+
+reload() { nmcli general reload conf >/dev/null 2>&1 || true; }
+
+hotspot_cleanup() {
+  trap '' INT TERM HUP
+  set +e
+  [ -z "$dhcp" ] || kill $dhcp
+  [ -z "$wpa" ] || kill $wpa
+  wait
+  iw dev $ifc del
+  [ -z "$saving" ] || iw dev $parent set power_save on
+  unhook
+  rm -f $nm
+  reload
+  [ -z "$dir" ] || rm -rf "$dir"
+} 2>/dev/null
+
+hotspot_fail() {
+  echo "error $1"
+  [ ! -s "$dir/log" ] || tail -n 8 "$dir/log"
+  exit 1
+}
+
+hotspot() {
+  parent=$1 ch=$2 mhz=$3 port=$4
+  number "$ch" 1 200 && number "$mhz" 2400 7200 || refuse "not a channel"
+  number "$port" 1 65535 || refuse "not a port"
+  read -r name && read -r password || refuse "no name or password"
+  [[ $name =~ ^[A-Za-z0-9\ ._-]{1,32}$ ]] || refuse "bad network name"
+  [[ $password =~ ^[A-Za-z0-9._-]{8,63}$ ]] || refuse "bad password"
+  [[ $parent =~ ^[A-Za-z0-9_-]{1,15}$ && -e /sys/class/net/$parent/phy80211 ]] ||
+    refuse "not a Wi-Fi interface"
+  # the card's own address with the "made up locally" bit flipped
+  mac=$(cat "/sys/class/net/$parent/address")
+  mac=$(printf %02x $(( 0x${mac:0:2} ^ 2 )))${mac:2}
+  set -e
+  umask 077
+  trap hotspot_cleanup EXIT
+  trap 'exit 1' INT TERM HUP
+  dir=$(mktemp -d /run/mon.XXXXXX)
+  iw dev $ifc del 2>/dev/null || true  # left over from a run that was killed
+  unhook || true
+
+  # keep NetworkManager away from the new interface
+  if [ -d /run/NetworkManager ]; then
+    mkdir -p -m 755 /run/NetworkManager/conf.d
+    printf '[device-mon]\nmatch-device=interface-name:%s\nmanaged=0\n' \
+      $ifc > $nm
+    chmod 644 $nm
+    reload
+  fi
+
+  # The other computer reaches the page and an address, nothing else: no other
+  # service here, and nothing beyond this computer.
+  fw() {
+    $t -w "$@" 2>>"$dir/log" || hotspot_fail "could not set up the firewall"
+  }
+  for t in iptables ip6tables; do
+    fw -N MON_INPUT
+    fw -N MON_FORWARD
+    if [ $t = iptables ]; then
+      fw -A MON_INPUT -p tcp -d $ip --dport $port -j ACCEPT
+      fw -A MON_INPUT -p udp --dport 67 -j ACCEPT
+    fi
+    fw -A MON_INPUT -j DROP
+    fw -A MON_FORWARD -j DROP
+    fw -I INPUT -i $ifc -j MON_INPUT
+    fw -I FORWARD -i $ifc -j MON_FORWARD
+    fw -I FORWARD -o $ifc -j DROP
+  done
+
+  # an access point from the start: the card allows only one client interface
+  iw dev $parent interface add $ifc type __ap addr $mac 2>>"$dir/log" ||
+    hotspot_fail "could not add a second Wi-Fi interface"
+  echo 1 > /proc/sys/net/ipv6/conf/$ifc/disable_ipv6 2>/dev/null || true
+
+  config "$name" "$password" "$ch" "$mhz" > "$dir/wpa.conf"
+  wpa_supplicant -i $ifc -D nl80211 -c "$dir/wpa.conf" >>"$dir/log" 2>&1 &
+  wpa=$!
+  n=0
+  until grep -q AP-ENABLED "$dir/log"; do
+    n=$((n + 1))
+    kill -0 $wpa 2>/dev/null && [ $n -lt 75 ] ||
+      hotspot_fail "the hotspot did not start"
+    sleep 0.2
+  done
+  ip addr add $ip/24 dev $ifc
+  ip link set $ifc up
+
+  # Wi-Fi delays vary a lot, which makes TCP think packets are lost and slow to a
+  # crawl. BBR ignores that, and the rest helps where it is not available.
+  net="${ip%.*}.0/24 dev $ifc scope link src $ip initcwnd 40 rto_min 300ms"
+  modprobe tcp_bbr 2>/dev/null || true
+  ip route replace $net congctl bbr 2>/dev/null ||
+    ip route replace $net 2>>"$dir/log" || true
+  case $(iw dev $parent get power_save 2>/dev/null) in
+    *on) iw dev $parent set power_save off 2>/dev/null && saving=1 ;;
+  esac
+
+  # options 3 and 6 left empty: no router and no DNS for the other computer
+  dnsmasq --keep-in-foreground --conf-file=/dev/null --port=0 \
+    --interface=$ifc --except-interface=lo --bind-interfaces \
+    --dhcp-range=${ip%.*}.10,${ip%.*}.50,1h --dhcp-option=3 --dhcp-option=6 \
+    --dhcp-authoritative --dhcp-leasefile="$dir/leases" --user=root \
+    --pid-file= --log-facility=- >>"$dir/log" 2>&1 &
+  dhcp=$!
+  sleep 0.5
+  kill -0 $dhcp 2>/dev/null || hotspot_fail "dnsmasq did not start"
+  echo ready
+  cat >/dev/null
+}
+
+# ------------------------------------------------------------------- firewall
+
+firewall() {
+  number "$2" 1024 65535 || refuse "not a port"
+  local delete=
+  case $1 in
+    add) ;;
+    remove) delete=delete ;;
+    *) refuse "unknown action" ;;
+  esac
+  ufw $delete allow in on thunderbolt0 to any port 67 proto udp >&2 &&
+    ufw $delete allow in on thunderbolt0 to any port "$2" proto tcp >&2 ||
+    refuse "ufw did not accept the rules"
+  echo ready
+}
+
+main() {
+  case "${1-} $#" in
+    "cpu 1") cpu ;;
+    "hotspot 5") hotspot "${@:2}" ;;
+    "firewall 3") firewall "${@:2}" ;;
+    *) refuse "unknown action" ;;
+  esac
+}
+
+[[ ${BASH_SOURCE[0]} != "$0" ]] || main "$@"  # not when a test loads it
