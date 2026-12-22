@@ -5,3 +5,8 @@ __pycache__/
 
 # Old copy of the script
 monitor_before_hotspot.py
+
+# Package builds
+packaging/pkg/
+packaging/src/
+*.pkg.tar.*

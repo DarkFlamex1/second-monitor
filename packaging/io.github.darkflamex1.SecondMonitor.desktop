@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Second Monitor
+Comment=Use another computer's browser as an extra screen
+Exec=second-monitor settings
+Icon=second-monitor
+Terminal=false
+Categories=Utility;
+Keywords=screen;display;monitor;hotspot;thunderbolt;
+StartupNotify=true
+Actions=toggle;
+
+[Desktop Action toggle]
+Name=Turn on or off
+Exec=second-monitor toggle
