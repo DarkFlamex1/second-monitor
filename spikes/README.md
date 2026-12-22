@@ -7,7 +7,7 @@ Throwaway programs that check the risky parts of the app. Tested on Hyprland
 |---|---|
 | Does Noctalia show a tray icon made with Gio alone? | Yes |
 | Does the program handle menu events and update its state? | Yes, with events sent by `busctl` |
-| Does Noctalia draw the menu, and pass on real clicks? | Not checked yet, needs a person |
+| Does Noctalia draw the menu, and pass on real clicks? | Yes, submenus too. A left click calls `Activate` |
 | Does `pkexec` from a user service show a password prompt? | Yes |
 | Does the root script clean up when its parent closes stdin? | Yes |
 | Does it clean up when its parent is killed with SIGKILL? | Yes |

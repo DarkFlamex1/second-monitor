@@ -2,7 +2,7 @@
 
 Turn a Mac, or anything with a modern browser, into an extra monitor for your Linux desktop. There's nothing to install on the other computer.
 
-`monitor_latest.py` adds a virtual screen to Hyprland or Sway and streams it to a web page. The screen resizes to fit the browser window, and only the parts that change are sent. It's view only, so you keep using the keyboard and mouse on your Linux computer. Close the page and the extra screen goes away.
+`monitor_latest.py`, with the `second_monitor` folder beside it, adds a virtual screen to Hyprland or Sway and streams it to a web page. The screen resizes to fit the browser window, and only the parts that change are sent. It's view only, so you keep using the keyboard and mouse on your Linux computer. Close the page and the extra screen goes away.
 
 ## Requirements
 
@@ -243,6 +243,14 @@ Times are in milliseconds. Each spike lists the stage furthest above its median.
 | `perf-logs/` | Performance test results |
 
 Delete the code or password file to get a new one at the next start.
+
+## Tests
+
+These need no packages, desktop or root:
+
+```bash
+python3 -m unittest
+```
 
 ## License
 
