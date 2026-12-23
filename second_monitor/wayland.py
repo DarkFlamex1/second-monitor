@@ -1,4 +1,4 @@
-"""A minimal Wayland client that copies one screen's pixels."""
+"""A minimal Wayland client, and one that copies one screen's pixels."""
 import array
 import mmap
 import os
@@ -14,8 +14,8 @@ class WaylandError(Exception):
     pass
 
 
-class Wayland:
-    """Just enough of the wire protocol to copy one output's pixels."""
+class Connection:
+    """Just enough of the wire protocol to talk to the compositor."""
 
     def __init__(self, output_name):
         path = os.environ.get("WAYLAND_DISPLAY", "wayland-0")
@@ -26,52 +26,60 @@ class Wayland:
         self.next_id = 2
         self.free = []
         self.handlers = {1: self.on_display}
-        self.pool = None
-        self.stamp = 0.0       # when the compositor drew the last copy
+        self.fds = []          # files the compositor passed us, not used yet
+        self.globals = []      # (name, interface, version)
+        self.output = None
         try:
             self.sock.connect(path)
-            self.bind_all(output_name)
+            self.find(output_name)
+            self.setup()
         except BaseException:
             self.close()
             raise
 
-    def bind_all(self, output_name):
-        globals_ = []
-
+    def find(self, output_name):
+        """List what the compositor offers, and find our screen."""
         def on_registry(op, d):
+            name, = struct.unpack_from("=I", d)
             if op == 0:
-                name, n = struct.unpack_from("=II", d)
+                n, = struct.unpack_from("=I", d, 4)
                 iface = d[8:8 + n - 1].decode()
                 ver, = struct.unpack_from("=I", d, 8 + (n + 3 & ~3))
-                globals_.append((name, iface, ver))
+                self.globals.append((name, iface, ver))
+            elif self.output and name == found[output_name][0]:
+                raise WaylandError(f"screen {output_name} went away")
 
         self.registry = self.new(on_registry)
         self.send(1, 1, struct.pack("=I", self.registry))
         self.roundtrip()
 
-        self.output = self.shm = self.manager = None
         found = {}
-        for name, iface, ver in globals_:
-            if iface == "wl_shm":
-                self.shm = self.bind(name, iface, 1)
-            elif iface == "zwlr_screencopy_manager_v1":
-                self.manager = self.bind(name, iface, min(ver, 3))
-                self.has_done = ver >= 3
-            elif iface == "wl_output" and ver >= 4:
-                def on_output(op, d, box=[]):
-                    if op == 4:
-                        n, = struct.unpack_from("=I", d)
-                        found[d[4:4 + n - 1].decode()] = box[0]
-                box = []
-                oid = self.bind(name, iface, 4,
-                                lambda op, d, b=box: on_output(op, d, b))
-                box.append(oid)
+
+        def watch(name):
+            def on_output(op, d):
+                if op == 4:  # its name, which is not the number above
+                    n, = struct.unpack_from("=I", d)
+                    found[d[4:4 + n - 1].decode()] = name, oid
+            oid = self.bind(name, "wl_output", 4, on_output)
+
+        for name, iface, ver in self.globals:
+            if iface == "wl_output" and ver >= 4:
+                watch(name)
         self.roundtrip()
-        if not self.manager:
-            raise WaylandError("the compositor has no wlr-screencopy support")
-        self.output = found.get(output_name)
-        if not self.output:
+        if output_name not in found:
             raise WaylandError(f"screen {output_name} is not there")
+        self.output = found[output_name][1]
+
+    def setup(self):
+        """Bind what else is needed."""
+
+    def get(self, iface, most, handler=None):
+        """Bind something by its interface. Returns (id, version), or None."""
+        for name, i, ver in self.globals:
+            if i == iface:
+                ver = min(ver, most)
+                return self.bind(name, iface, ver, handler), ver
+        return None
 
     def new(self, handler=None):
         if self.free:
@@ -105,40 +113,75 @@ class Wayland:
         self.handlers.pop(oid, None)
         self.free.append(oid)
 
+    def handle(self):
+        """Handle the events that have arrived."""
+        while len(self.buf) >= 8:
+            obj, word = struct.unpack_from("=II", self.buf)
+            size = word >> 16
+            if len(self.buf) < size:
+                break
+            data, self.buf = self.buf[8:size], self.buf[size:]
+            h = self.handlers.get(obj)
+            if h:
+                h(word & 0xFFFF, data)
+
+    def receive(self, timeout):
+        """Wait for more. False if time runs out."""
+        self.sock.settimeout(timeout)
+        try:
+            got, fds, _, _ = socket.recv_fds(self.sock, 65536, 8)
+        except (socket.timeout, BlockingIOError):
+            return False
+        finally:
+            self.sock.settimeout(None)
+        self.fds += fds
+        if not got:
+            raise WaylandError("the compositor closed the connection")
+        self.buf += got
+        return True
+
     def pump(self, done, timeout):
         """Handle events until done() is true. False if time runs out."""
         end = time.monotonic() + timeout
         while True:
-            while len(self.buf) >= 8:
-                obj, word = struct.unpack_from("=II", self.buf)
-                size = word >> 16
-                if len(self.buf) < size:
-                    break
-                data, self.buf = self.buf[8:size], self.buf[size:]
-                h = self.handlers.get(obj)
-                if h:
-                    h(word & 0xFFFF, data)
+            self.handle()
             if done():
                 return True
             left = end - time.monotonic()
-            if left <= 0:
+            if left <= 0 or not self.receive(left):
                 return False
-            self.sock.settimeout(left)
-            try:
-                got = self.sock.recv(65536)
-            except socket.timeout:
-                return False
-            finally:
-                self.sock.settimeout(None)
-            if not got:
-                raise WaylandError("the compositor closed the connection")
-            self.buf += got
+
+    def poll(self):
+        """Handle events without waiting for any."""
+        while self.receive(0):
+            self.handle()
 
     def roundtrip(self):
         hit = []
         self.send(1, 0, struct.pack("=I", self.new(lambda op, d: hit.append(1))))
         if not self.pump(lambda: hit, 5):
             raise WaylandError("the compositor did not answer")
+
+    def close(self):
+        self.sock.close()
+        for fd in self.fds:
+            os.close(fd)
+        self.fds = []
+
+
+class Wayland(Connection):
+    """Copies one output's pixels."""
+
+    def setup(self):
+        self.pool = None
+        self.stamp = 0.0       # when the compositor drew the last copy
+        shm = self.get("wl_shm", 1)
+        manager = self.get("zwlr_screencopy_manager_v1", 3)
+        if not shm or not manager:
+            raise WaylandError("the compositor has no wlr-screencopy support")
+        self.shm = shm[0]
+        self.manager, version = manager
+        self.has_done = version >= 3
 
     def ensure_buffer(self, spec):
         if self.pool and self.pool[0] == spec:
@@ -205,6 +248,3 @@ class Wayland:
         finally:
             self.handlers[frame] = None
             self.send(frame, 1)
-
-    def close(self):
-        self.sock.close()

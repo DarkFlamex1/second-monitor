@@ -1,6 +1,7 @@
 <!doctype html><meta charset=utf-8><title>Linux screen</title>
 <style>
 html,body{margin:0;height:100%;background:#000;overflow:hidden;cursor:none;
+overscroll-behavior:none;user-select:none;-webkit-user-select:none;
 font:14px/1.4 system-ui,sans-serif;color:#f2f2f2}
 canvas{display:block;position:absolute}
 .box{position:fixed;background:#17181bf2;border:1px solid #3a3c42;
@@ -63,6 +64,9 @@ aria-label=Height> <button id=apply>Apply</button></div>
 <label>Compression <select id=level>
 <option value=1>Light<option value=3>Medium<option value=6>Strong
 <option value=9>Maximum</select></label>
+<label id=keysrow hidden>Option and Cmd <select id=keys>
+<option value=pc>Super and Alt<option value=mac>Alt and Super</select></label>
+<p class=hint id=inputhint></p>
 <label>Keep Wi-Fi awake (W) <input id=awake type=checkbox></label>
 <label>Frame rate limit <select id=fps></select></label>
 <label>Show statistics (S) <input id=showstats type=checkbox></label>
@@ -100,7 +104,7 @@ let W = 0, H = 0, S = 0, seq = -1, tex = null;
 // shared with the app on the Linux computer when it runs
 const SHARED = __SHARED__;
 const START = {res:'match', cw:1920, ch:1200, scale:__SCALE__, fps:__FPS__,
-               stats:false, mode:'__MODE__', level:__LEVEL__, awake:true};
+               stats:false, keys:'pc', mode:'__MODE__', level:__LEVEL__, awake:true};
 const KEY = 'mon2 __SCALE__ __FPS__ __MODE__ __LEVEL__';
 const JPEG = __JPEG__;
 let set = {...START};
@@ -108,10 +112,10 @@ try { set = {...set, ...JSON.parse(localStorage.getItem(KEY))}; } catch {}
 const save = () => {
   try { localStorage.setItem(KEY, JSON.stringify(set)); } catch {} };
 
-let revision = -1, sending = 0;
+let revision = -1, sending = 0, input = __INPUT__;
 function take(shared) {  // the app's names and values, into ours
   const s = shared.settings, size = s.resolution.split('x');
-  revision = shared.revision;
+  revision = shared.revision; input = shared.input;
   Object.assign(set, {scale:s.scale, fps:s.fps, level:s.level,
                       mode:s.picture, awake:s.awake});
   if (s.resolution === 'match') set.res = 'match';
@@ -148,6 +152,7 @@ async function listen(headers) {  // every frame says which settings it is on
   try {
     take(await (await fetch('settings', {cache:'no-store'})).json());
     log = []; show();
+    if (input !== 'on') release();
   } catch {}
   sending--;
 }
@@ -225,6 +230,8 @@ function show() {
   $('res').value = set.res; $('scale').value = set.scale;
   $('fps').value = set.fps; $('cw').value = set.cw; $('ch').value = set.ch;
   $('custom').hidden = set.res !== 'custom';
+  $('keys').value = set.keys; $('keysrow').hidden = !MAC || input !== 'on';
+  $('inputhint').textContent = inputHint();
   $('showstats').checked = set.stats; $('stats').hidden = !set.stats;
   measure();
 }
@@ -236,7 +243,7 @@ function note() {
 }
 function change(k, v) {
   set[k] = v; log = []; save(); show();
-  if (SHARED && k !== 'stats') send(give(k));
+  if (SHARED && k !== 'stats' && k !== 'keys') send(give(k));
 }
 function menu(open) {
   $('menu').hidden = !open;
@@ -248,6 +255,7 @@ $('scale').onchange = e => change('scale', +e.target.value);
 $('fps').onchange = e => change('fps', +e.target.value);
 $('mode').onchange = e => change('mode', e.target.value);
 $('level').onchange = e => change('level', +e.target.value);
+$('keys').onchange = e => change('keys', e.target.value);
 $('awake').onchange = e => change('awake', e.target.checked);
 $('showstats').onchange = e => change('stats', e.target.checked);
 $('apply').onclick = () => {
@@ -258,7 +266,7 @@ $('reset').onclick = () => { set = {...START}; save(); show();
                                          'level', 'awake'].map(give))); };
 $('close').onclick = () => menu(false);
 const full = () => document.fullscreenElement ? document.exitFullscreen()
-  : document.documentElement.requestFullscreen();
+  : document.documentElement.requestFullscreen({navigationUI:'hide'});
 $('full').onclick = full;
 document.addEventListener('fullscreenchange', () => $('full').textContent =
   document.fullscreenElement ? 'Exit full screen' : 'Full screen');
@@ -266,9 +274,11 @@ addEventListener('click', e => {
   if ($('perf').contains(e.target)) return;
   if ($('menu').contains(e.target)) return;
   if (!$('menu').hidden) menu(false);
+  if (input === 'on') control(e);
   else if (!document.fullscreenElement) full();
 });
 addEventListener('keydown', e => {
+  if (ctl) return;
   if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
   const k = e.key.toLowerCase();
   if (k === 'm') menu($('menu').hidden);
@@ -282,6 +292,157 @@ addEventListener('keydown', e => {
   else return;
   e.preventDefault();
 });
+
+// ---- keyboard and pointer: while in control, everything goes to Linux
+const MAC = /Mac/.test(navigator.platform);
+const MODS = ['ControlLeft', 'ControlRight', 'ShiftLeft', 'ShiftRight',
+              'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight'];
+// "pc" puts Super and Alt where PC keyboards have them. macOS keeps many Cmd
+// shortcuts to itself but hardly any with Option, so Super gets through best
+// there. The right Option key stays Alt, for Alt+Tab.
+const SWAP = {pc:{AltLeft:'MetaLeft', MetaLeft:'AltLeft',
+                  MetaRight:'AltLeft'}, mac:{}};
+let ctl = null;  // the connection, held keys and pointer while in control
+
+const inputHint = () => input === 'https' ?
+    'Keyboard and pointer need HTTPS on the local network.' :
+  input === 'off' ? '' : (navigator.keyboard?.lock ? '' :
+    'This browser keeps more shortcuts to itself. ' +
+    (isSecureContext ? 'Use Chrome. ' : 'Use HTTPS and Chrome. ')) +
+    'Ctrl+Option+M stops controlling Linux.'.replace('Option',
+      MAC ? 'Option' : 'Alt');
+let telling = 0;
+function tell(text) {
+  m.textContent = text; clearTimeout(telling);
+  telling = setTimeout(() => { telling = 0; m.textContent = ''; }, 5000);
+}
+function say(...actions) {
+  if (ctl && ctl.ws?.readyState === 1) ctl.ws.send(JSON.stringify(actions));
+}
+function connect(mine) {
+  const ws = new WebSocket(new URL('input', location.href.replace(/^http/,
+                                                                  'ws')));
+  mine.ws = ws;
+  ws.onopen = () => {
+    mine.failed = 0;
+    if (!mine.placed) say(['m', mine.x, mine.y]);  // not when reconnecting
+    mine.placed = true; };
+  ws.onclose = () => {  // Linux has let go of everything by itself
+    if (ctl !== mine) return;
+    mine.down.clear(); mine.pinch = 0;
+    if (++mine.failed > 5) { release(); tell('No input: Linux refused it'); }
+    else setTimeout(() => ctl === mine && connect(mine), 500);
+  };
+}
+async function control(e) {
+  if (ctl) return;
+  const mine = ctl = {down:new Set(), pinch:0, failed:0, x:.5, y:.5};
+  aim(e);
+  connect(mine);
+  // each of these may be missing or refused; the rest still works
+  mine.asking = true;  // a permission prompt takes the focus for a moment
+  const grabbed = grab();  // first, as full screen uses up the click
+  try { if (!document.fullscreenElement) await full(); } catch {}
+  mine.full = !!document.fullscreenElement;
+  if (ctl === mine) try { await navigator.keyboard.lock(); } catch {}
+  await grabbed;
+  mine.asking = false;
+}
+async function grab() {
+  // a locked pointer cannot reach the Dock, the menu bar or hot corners
+  try { await c.requestPointerLock(); } catch {}
+  if (!ctl && document.pointerLockElement) document.exitPointerLock();
+}
+function release() {
+  if (!ctl) return;
+  const {ws} = ctl;
+  ctl = null; ws.close();  // which makes Linux release all keys
+  navigator.keyboard?.unlock?.();
+  if (document.pointerLockElement) document.exitPointerLock();
+}
+setInterval(() => say(), 500);  // or Linux takes us for gone
+
+function key(code, down) {
+  code = (MAC && SWAP[set.keys][code]) || code;
+  if (down === ctl.down.has(code)) return;
+  ctl.down[down ? 'add' : 'delete'](code); say(['k', code, +down]);
+}
+function onkey(e) {
+  if (!ctl) return;
+  e.preventDefault(); e.stopPropagation();
+  const {code} = e, down = e.type === 'keydown';
+  if (down && e.ctrlKey && e.altKey && code === 'KeyM') {
+    release(); return menu(true); }
+  if (!code) return;
+  unpinch();
+  if (code === 'CapsLock' && MAC) {  // down is on and up is off there
+    key(code, true); return key(code, false); }
+  if (MODS.includes(code)) {
+    key(code, down);
+    // macOS never tells when keys go up while Cmd is held
+    if (MAC && code.startsWith('Meta'))
+      for (const k of [...ctl.down]) if (!MODS.includes(k)) lift(k);
+  } else if (down && MAC && e.metaKey) {
+    key(code, true); key(code, false);  // held keys come as repeats
+  } else if (!e.repeat || !down) {
+    if (down && ctl.down.has(code)) key(code, false);  // missed it going up
+    key(code, down);
+  }
+}
+function lift(code) { ctl.down.delete(code); say(['k', code, 0]); }
+addEventListener('keydown', onkey, true);
+addEventListener('keyup', onkey, true);
+
+const clamp1 = v => Math.min(1, Math.max(0, v));
+function aim(e) {
+  const r = c.getBoundingClientRect();
+  if (!r.width) return;
+  // locked, it moves like any mouse on Linux, also onto the other screens
+  if (document.pointerLockElement) {
+    const by = W / r.width / set.scale;
+    say(['r', e.movementX * by, e.movementY * by]);
+  } else {
+    ctl.x = clamp1((e.clientX - r.left) / r.width);
+    ctl.y = clamp1((e.clientY - r.top) / r.height);
+    say(['m', ctl.x, ctl.y]);
+  }
+}
+// the first movement after locking can be a jump from the old position
+let jump = false;
+document.addEventListener('pointerlockchange', () => {
+  jump = !!document.pointerLockElement; });
+addEventListener('mousemove', e => {
+  if (jump) { jump = false; return; }
+  if (ctl) aim(e); });
+for (const type of ['mousedown', 'mouseup']) addEventListener(type, e => {
+  if (!ctl) return;
+  e.preventDefault(); unpinch();
+  if (type === 'mousedown' && !document.pointerLockElement) grab();
+  say(['b', e.button, +(type === 'mousedown')]);
+});
+addEventListener('contextmenu', e => { if (ctl) e.preventDefault(); });
+function unpinch() {
+  if (!ctl || !ctl.pinch) return;
+  clearTimeout(ctl.pinch); ctl.pinch = 0; key('ControlLeft', false);
+}
+addEventListener('wheel', e => {
+  if (!ctl) return;
+  e.preventDefault();
+  const by = [1, 16, innerHeight][e.deltaMode];
+  const dx = e.deltaX * by, dy = e.deltaY * by;
+  // browsers report a pinch as scrolling with a Ctrl key that is not down
+  if (e.ctrlKey && (ctl.pinch || !ctl.down.has('ControlLeft') &&
+                    !ctl.down.has('ControlRight'))) {
+    if (!ctl.pinch) key('ControlLeft', true);
+    clearTimeout(ctl.pinch); ctl.pinch = setTimeout(unpinch, 200);
+    return say(['s', 0, dy, 1]);
+  }
+  say(['s', dx, dy]);
+}, {passive:false});
+addEventListener('blur', () => { if (ctl && !ctl.asking) { release();
+  tell('Click to control Linux again'); } });
+document.addEventListener('fullscreenchange', () => {
+  if (ctl && ctl.full && !document.fullscreenElement) release(); });
 
 // ---- statistics over the last few seconds
 const SPAN = 3000;
@@ -333,6 +494,7 @@ function stats() {
   }));
 }
 let shown = false, jpegPart = 0;
+if (input === 'on') m.textContent = 'Click to control Linux. ' + inputHint();
 setInterval(stats, 500);
 show();
 setTimeout(() => { shown = true; m.textContent = ''; }, 6000);
@@ -345,7 +507,7 @@ async function loop() {
       if (!r.ok) throw 0;
       const b = await r.arrayBuffer(), t1 = performance.now();
       follow(); listen(r.headers);
-      if (shown) m.textContent = '';
+      if (shown && !telling) m.textContent = '';
       if (!b.byteLength) continue;
       const d = new DataView(b), g = i => d.getUint32(i, true), jobs = [];
       const f = i => d.getFloat32(i, true);
@@ -432,6 +594,7 @@ async function follow() {
 setInterval(follow, 300);
 async function perfTest() {
   if (rec) return;
+  release();
   menu(false);
   rec = {frames:[], pings:[], step:'idle', settings:{...set, width:W,
          height:H, browser:navigator.userAgent}};

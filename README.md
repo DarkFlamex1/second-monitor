@@ -2,7 +2,7 @@
 
 Turn a Mac, or anything with a modern browser, into an extra monitor for your Linux desktop. There's nothing to install on the other computer.
 
-It adds a virtual screen to Hyprland or Sway and streams it to a web page. The screen resizes to fit the browser window, and only the parts that change are sent. It's view only, so you keep using the keyboard and mouse on your Linux computer. Close the page and the extra screen goes away.
+It adds a virtual screen to Hyprland or Sway and streams it to a web page. The screen resizes to fit the browser window, and only the parts that change are sent. If you allow it, the page can also [control Linux](#keyboard-and-pointer) with the other computer's keyboard and pointer. Close the page and the extra screen goes away.
 
 There are two ways to run it:
 
@@ -82,7 +82,7 @@ second-monitor on --via thunderbolt
 - Add `--json` to `on`, `off`, `toggle`, `status`, `set` and `performance` for use in scripts.
 - The hotspot and performance mode ask for your password in a window.
 - `via`, `address`, `port` and `https` restart the connection, and an open page reconnects. If the new settings don't work, the old ones come back.
-- `resolution`, `scale`, `fps`, `picture`, `level`, `awake` and `position` apply at once. All but `position` can also be changed in the page.
+- `resolution`, `scale`, `fps`, `picture`, `level`, `awake`, `position` and `input` apply at once. All but `position` and `input` can also be changed in the page.
 - Everything is undone if the background program crashes. Its log is in `journalctl --user -u second-monitor`.
 - The only part that runs as root is [`helper`](helper). It does three fixed things: CPU speed, the hotspot, and the firewall rules for the cable.
 
@@ -116,6 +116,7 @@ For the fastest connection, use a [Thunderbolt cable](#thunderbolt).
 |---|---|---|
 | `--hotspot` | off | Create the Wi-Fi network `linux-screen` and listen only on `10.77.0.1` |
 | `--lan [IP]` | off | Listen on the local network. Give an IP to choose the interface |
+| `--input` | off | Let the page [use the keyboard and pointer](#keyboard-and-pointer). With `--lan` this needs `--https` |
 | `--https` | off | Encrypt with a self-signed certificate. The browser warns once |
 | `--performance` | off | Keep the CPU at full speed while running, for less delay. See [Performance mode](#performance-mode) |
 | `--port PORT` | `8000` | Port |
@@ -127,9 +128,47 @@ For the fastest connection, use a [Thunderbolt cable](#thunderbolt).
 
 `--hotspot` and `--lan` cannot be combined. Without either, the page is available on `localhost` only.
 
+## Keyboard and pointer
+
+The other computer's keyboard, mouse and touchpad can control Linux. This is off until you turn it on, here on the Linux computer:
+
+```bash
+second-monitor set input on
+```
+
+Or use **System > Keyboard and pointer from the page** in the settings window, or `--input` with the plain script. Then click the page. It goes full screen, and everything you type goes to Linux.
+
+- Ctrl+Option+M (Ctrl+Alt+M on a PC) stops and opens the page's settings. Click to continue.
+- In Chrome, hold Esc to leave full screen. A short press goes to Linux.
+- Whoever has the page's address can control your computer, so only turn it on where you trust that. On the local network it needs HTTPS.
+- In browsers that can lock the pointer, such as Chrome, it can move past the edge onto your other monitors. If you lose it there, press Ctrl+Option+M and click the page: it comes back to where you clicked.
+- Several pages can control Linux at once. They share one pointer and one focused window. Keep them the same size, as they also share the one extra screen.
+- Two-finger scrolling and pinch to zoom work. Browsers don't tell pages about swipes with three or four fingers.
+
+### Getting every shortcut from a Mac
+
+Use Chrome, and an `https` or `localhost` address. Only then can the page take shortcuts such as Cmd+W, Cmd+Q and a short Esc. Chrome asks for permission the first time.
+
+macOS handles its own shortcuts before Chrome sees them, so the keys are arranged to avoid them:
+
+| Mac key | On Linux | With **Option and Cmd** set to *Alt and Super* |
+|---|---|---|
+| Left Option | Super | Alt |
+| Right Option | Alt | Alt |
+| Cmd | Alt | Super |
+
+This is also where a PC keyboard has them. macOS uses almost no Option shortcuts, so Super+Tab, Super+Space and Super+Shift+3 arrive. Use the right Option key for Alt+Tab.
+
+| Taken by macOS | What to do |
+|---|---|
+| Ctrl+arrows, Ctrl+Space, Cmd+Space, Cmd+`` ` ``, Cmd+Shift+3 to 5 | Turn them off in System Settings > Keyboard > Keyboard Shortcuts, then **quit and reopen Chrome**, which only reads them at the start |
+| F1 to F12 | Hold Fn, or turn on "Use F1, F2, etc. keys as standard function keys" there |
+| Cmd+Tab, Cmd+Option+Esc, Ctrl+Cmd+Q, the power button | Cannot be passed on |
+| Swipes with three or four fingers | Turn them off in System Settings > Trackpad > More Gestures if they get in the way |
+
 ## Page controls
 
-Click for full screen.
+Click for full screen, or to control Linux if that is on. These keys work while you are not controlling it:
 
 | Key | Action |
 |---|---|
@@ -145,6 +184,7 @@ With the app, settings are kept on the Linux computer, and changes on either sid
 |---|---|
 | Resolution | Match the window, a percentage of it, a preset or a custom size. Smaller is faster |
 | Desktop scale | Size of text and windows |
+| Option and Cmd | Which Mac keys are Super and Alt. See [Keyboard and pointer](#keyboard-and-pointer) |
 | Picture | See below |
 | Compression | Light (1), Medium (3), Strong (6), Maximum (9) |
 | Keep Wi-Fi awake | Pings constantly so the Wi-Fi radio doesn't doze off and add lag |

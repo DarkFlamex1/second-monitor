@@ -536,6 +536,9 @@ class Window(Adw.ApplicationWindow):
 
     def system_page(self, page):
         g = self.group(page)
+        self.setting(g, "input", "Keyboard and pointer from the page",
+                     text="Whoever opens the page can control this computer. "
+                          "On the local network this needs HTTPS")
         self.setting(g, "performance", "Performance mode", text="Keeps the "
                      "CPU at full speed while on. Uses more power")
         self.setting(g, "notifications", "Notifications",

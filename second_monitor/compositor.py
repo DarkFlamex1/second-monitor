@@ -51,6 +51,15 @@ class Hyprland:
     def remove(self):
         run("hyprctl", "output", "remove", self.name)
 
+    def scroll_speed(self):
+        """What is set for touchpads. It is not applied to virtual ones."""
+        _, out = run("hyprctl", "-j", "getoption",
+                     "input:touchpad:scroll_factor")
+        try:
+            return float(json.loads(out)["float"])
+        except (ValueError, KeyError, TypeError):
+            return 1.0
+
     def launch(self, cmd):
         """Open a program on this screen without moving the focus."""
         _, out = run("hyprctl", "-j", "monitors", "all")
@@ -93,6 +102,9 @@ class Sway:
     def resize(self, w, h):
         run("swaymsg", f"output {self.name} mode --custom {w}x{h}@60Hz "
                        f"scale {self.scale:.6g}")
+
+    def scroll_speed(self):
+        return 1.0
 
     def remove(self):
         if self.name:
