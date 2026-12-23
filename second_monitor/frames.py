@@ -191,6 +191,61 @@ class Jpeg:
 
 JPEG = Jpeg()
 
+
+class Gather:
+    """Puts the rows of one rectangle together, with pixman if there is one.
+
+    Python would hold up the other threads while it does this row by row.
+    """
+
+    def __init__(self):
+        try:
+            lib = ctypes.CDLL("libpixman-1.so.0")
+        except OSError:
+            self.lib = None
+            return
+        ptr, num = ctypes.c_void_p, ctypes.c_int
+        lib.pixman_image_create_bits.restype = ptr
+        lib.pixman_image_create_bits.argtypes = [
+            ctypes.c_uint, num, num, ptr, num]
+        lib.pixman_image_unref.argtypes = [ptr]
+        lib.pixman_image_composite32.restype = None
+        lib.pixman_image_composite32.argtypes = [num, ptr, ptr, ptr] + \
+            [num] * 8
+        self.lib = lib
+        self.local = threading.local()
+
+    def rows(self, px, stride, rect, step=1):
+        """Every step-th row. Good until this thread asks for the next."""
+        x, y, w, h = rect
+        if not self.lib:
+            return b"".join([px[r:r + w * 4] for r in range(
+                y * stride + x * 4, (y + h) * stride + x * 4, stride * step)])
+        h = math.ceil(h / step)
+        size = w * h * 4
+        mine = self.local
+        if len(getattr(mine, "buf", b"")) < size:
+            mine.buf = bytearray(max(size, MAX_WIDE * MAX_CHUNK * 4))
+            mine.at = ctypes.addressof(ctypes.c_char.from_buffer(mine.buf))
+        lib, made = self.lib, []
+        try:
+            for at, wide in ((address(px) + y * stride + x * 4, stride * step),
+                             (mine.at, w * 4)):
+                # 32 bits a pixel; the same on both sides, so a plain copy
+                made.append(lib.pixman_image_create_bits(
+                    0x20028888, w, h, at, wide))
+                if not made[-1]:
+                    raise MemoryError("pixman")
+            lib.pixman_image_composite32(  # 1 is: replace what was there
+                1, made[0], None, made[1], 0, 0, 0, 0, 0, 0, w, h)
+        finally:
+            for image in filter(None, made):
+                lib.pixman_image_unref(image)
+        return memoryview(mine.buf)[:size]
+
+
+GATHER = Gather()
+
 # Picture modes: JPEG quality, how much smaller than the exact version a JPEG
 # must be to be worth it, and how far something must shrink by itself for JPEG
 # not to be tried at all. Text and flat colours mostly stay exact.
@@ -284,23 +339,22 @@ class Viewer:
     def pack(px, stride, rect, mode, level):
         """Returns (is JPEG, data)."""
         x, y, w, h = rect
-        rows = [px[r:r + w * 4] for r in
-                range(y * stride + x * 4, (y + h) * stride + x * 4, stride)]
         lossy = MODES[mode] if JPEG.lib else None
         if lossy:
             quality, worth, tiny = lossy
             # A sample of rows tells pictures apart cheaply: they barely
             # shrink, so trying the exact way first would waste time.
-            some = b"".join(rows[::8])
+            some = GATHER.rows(px, stride, rect, 8)
             picture = len(zlib.compress(some, 1)) > len(some) * 0.45
-            exact = None if picture else zlib.compress(b"".join(rows), level)
+            exact = None if picture else \
+                zlib.compress(GATHER.rows(px, stride, rect), level)
             if picture or len(exact) > w * h * 4 * tiny:
                 jpeg = JPEG.pack(px, stride, x, y, w, h, quality)
                 if jpeg and (picture or len(jpeg) < len(exact) * worth):
                     return True, jpeg
             if exact:
                 return False, exact
-        return False, zlib.compress(b"".join(rows), level)
+        return False, zlib.compress(GATHER.rows(px, stride, rect), level)
 
     def exact(self, frame, cells, level, budget):
         """Exact versions of some of these cells, about budget bytes."""
