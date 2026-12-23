@@ -6,7 +6,9 @@ import io
 import json
 import os
 import shlex
+import socket
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -17,6 +19,7 @@ from unittest import mock
 
 from second_monitor import (cli, daemon, frames, root, settings,
                             thunderbolt)
+from second_monitor.input import KEYS, MODIFIERS, Input, Inputs
 from second_monitor.session import Session
 from second_monitor.settings import Settings
 from second_monitor.util import Problem
@@ -99,7 +102,7 @@ class FakeSession:
         return self.trouble
 
     def status(self):
-        return {"url": "http://x", "screen": None, "wifi": None,
+        return {"url": "http://x", "input": "off", "screen": None, "wifi": None,
                 "fingerprint": None, "problem": self.trouble}
 
     def apply(self, new):
@@ -293,8 +296,34 @@ class PageSettings(unittest.TestCase):
         s.screen, s.perf = screen, mock.Mock(wanted=False)
         viewer = frames.Viewer(screen)
         self.addCleanup(viewer.workers.shutdown)
+        self.made = []
+
+        class Device:
+            """Notes what it is told to do."""
+            def __init__(self, name):
+                self.did = []
+                self.end = threading.Event()
+                made.append(self)
+
+            def do(self, action):
+                if action == ["bad"]:
+                    raise ValueError
+                self.did.append(action)
+
+            def poll(self):
+                pass
+
+            def release(self):
+                self.did.append("release")
+
+            def close(self):
+                self.end.set()
+
+        made = self.made
+        screen.comp = mock.Mock(scroll_speed=lambda: 1.0)
+        s.inputs = Inputs(screen, Device)
         self.server = Server(("127.0.0.1", 0), make_handler(
-            "/s", None, screen, viewer, s.page, s.perf, s))
+            "/s", None, screen, viewer, s.page, s.perf, s, s.inputs))
         self.server.start()
         self.addCleanup(self.server.stop)
 
@@ -326,6 +355,74 @@ class PageSettings(unittest.TestCase):
                                   "text/plain")[0], 403)
         self.assertEqual(self.s.settings, Settings())
 
+    def control(self, origin=None):
+        """Open the page's WebSocket. Returns (its answer, socket)."""
+        host = f"127.0.0.1:{self.server.server_port}"
+        sock = socket.create_connection(("127.0.0.1",
+                                         self.server.server_port), 5)
+        self.addCleanup(sock.close)
+        sock.sendall((
+            f"GET /s/input HTTP/1.1\r\nHost: {host}\r\n"
+            f"Origin: {origin or 'http://' + host}\r\n"
+            "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n").encode())
+        got = b""
+        while b"\r\n\r\n" not in got:
+            got += sock.recv(1)
+        return got.decode(), sock
+
+    @staticmethod
+    def frame(text, kind=1):
+        size = bytes([128 | len(text)]) if len(text) < 126 else \
+            b"\xfe" + len(text).to_bytes(2, "big")
+        return bytes([128 | kind]) + size + b"abcd" + bytes(
+            b ^ b"abcd"[i % 4] for i, b in enumerate(text.encode()))
+
+    def test_input_is_off_until_allowed_here(self):
+        self.assertIn(" 403 ", self.control()[0])
+        self.assertEqual(self.ask("settings", '{"input": true}')[0], 400)
+        self.assertEqual(self.made, [])
+
+    def test_input_refuses_other_sites(self):
+        self.s.on_change(self.s, {"input": True})
+        self.assertIn(" 403 ", self.control("http://evil.example")[0])
+        self.assertEqual(self.made, [])
+
+    def test_input_from_two_pages(self):
+        self.s.on_change(self.s, {"input": True})
+        (answer, a), (_, b) = self.control(), self.control()
+        self.assertIn(" 101 ", answer)
+        self.assertIn("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", answer)
+        long = json.dumps([["m", 0.5, 0.25]] * 20)
+        a.sendall(self.frame('[["k", "KeyA", 1]]') + self.frame(long))
+        a.sendall(self.frame("", 8))
+        first, second = self.made
+        self.assertTrue(first.end.wait(5))
+        self.assertEqual(first.did, [["k", "KeyA", 1]] +
+                         [["m", 0.5, 0.25]] * 20 + ["release"])
+        self.assertFalse(second.end.is_set())
+        self.s.on_change(self.s, {"input": False})  # cuts off the other
+        self.assertTrue(second.end.wait(5))
+        self.assertEqual(second.did, ["release"])
+
+    def test_odd_input_ends_it(self):
+        self.s.on_change(self.s, {"input": True})
+        for odd in (self.frame('[["bad"]]'), self.frame("{"),
+                    b"\x81\x02[]", b"\x81\xff" + bytes(30)):
+            _, sock = self.control()
+            sock.sendall(odd)
+            self.assertTrue(self.made[-1].end.wait(5), odd)
+
+    def test_input_needs_https_on_the_network(self):
+        s = self.s
+        for via, https, state in (("lan", False, "https"),
+                                  ("lan", True, "on"), ("local", False, "on"),
+                                  ("thunderbolt", False, "on")):
+            s.settings = Settings(via=via, https=https, input=True)
+            self.assertEqual(s.input_state(), state)
+        s.settings = Settings(via="lan", https=True)
+        self.assertEqual(s.input_state(), "off")
+
     def test_page_carries_settings(self):
         self.s.on_change(self.s, {"resolution": "1280x800"})
         page = self.s.page().decode()
@@ -333,6 +430,57 @@ class PageSettings(unittest.TestCase):
         self.assertNotIn("__", page.replace("__proto__", ""))
         self.s.on_change = None
         self.assertIn("const SHARED = null", self.s.page().decode())
+
+
+class Keys(unittest.TestCase):
+    def test_linux_numbers(self):
+        for name, number in (("KeyA", 30), ("KeyM", 50), ("Space", 57),
+                             ("F10", 68), ("NumpadDecimal", 83), ("F12", 88),
+                             ("AltRight", 100), ("ArrowDown", 108),
+                             ("Delete", 111), ("MetaLeft", 125),
+                             ("ContextMenu", 127), ("F13", 183)):
+            self.assertEqual(KEYS[name], number, name)
+
+    def device(self):
+        d = Input.__new__(Input)
+        d.down, d.held, d.locked = set(), set(), 16
+        d.modifiers, d.keyboard, d.pointer = MODIFIERS, "keyboard", "pointer"
+        d.sent = []
+        d.send = lambda obj, op, data=b"", fd=None: d.sent.append(
+            (obj, op, struct.unpack(f"={len(data) // 4}I", data)))
+        return d
+
+    def test_modifiers_are_told(self):
+        d = self.device()
+        for action in (["k", "MetaLeft", 1], ["k", "ShiftLeft", 1],
+                       ["k", "MetaLeft", 0], ["k", "CapsLock", 1],
+                       ["k", "NoSuchKey", 1], ["k", "MetaLeft", 0]):
+            d.do(action)
+        self.assertEqual([s[2][::2] for s in d.sent if s[1] == 2],
+                         [(64, 16), (65, 16), (1, 16), (1, 18)])
+
+    def test_scroll_speed(self):
+        d = self.device()
+        d.speed = 0.2
+        d.do(["s", 0, 10])
+        d.do(["s", 0, 10, 1])
+        self.assertEqual([s[2][1:] for s in d.sent if s[1] == 3],
+                         [(0, 512), (0, 2560)])
+
+    def test_movement(self):
+        d = self.device()
+        d.sent = []
+        d.send = lambda obj, op, data=b"", fd=None: d.sent.append((op, data))
+        d.do(["r", -1.5, 1e6])
+        op, data = d.sent[0]
+        self.assertEqual((op, struct.unpack("=Iii", data)[1:]),
+                         (0, (-384, 5000 * 256)))
+
+    def test_nonsense(self):
+        for action in (["m", "a", 1], ["m", 1], ["x"], [], ["m", 1e999, 0],
+                       ["b", 0], ["s", None, 1]):
+            with self.assertRaises((ValueError, TypeError), msg=action):
+                self.device().do(action)
 
 
 class RootPrompt(unittest.TestCase):

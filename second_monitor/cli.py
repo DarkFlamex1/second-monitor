@@ -76,6 +76,11 @@ def show(s, as_json):
         if s["screen"] else "waiting for the page to be opened"))
     if s["settings"]["performance"]:
         print("CPU          performance")
+    if s["input"] != "off":
+        print("Input        " + (
+            "the page can use this keyboard and pointer"
+            if s["input"] == "on" else "needs HTTPS on the local network, "
+            "run: second-monitor set https on"))
     if s["problem"]:
         print(f"Problem      {s['problem']}")
 

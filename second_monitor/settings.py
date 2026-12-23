@@ -29,6 +29,7 @@ class Settings:
     position: str = "auto"
     notifications: bool = True
     awake: bool = True         # keep the Wi-Fi radio from dozing
+    input: bool = False        # let pages use the keyboard and pointer here
 
 
 CHOICES = {"via": VIAS, "picture": tuple(MODES),

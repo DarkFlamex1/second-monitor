@@ -3,7 +3,7 @@
 # requires-python = ">=3.9"
 # dependencies = []
 # ///
-"""Show an extra Hyprland (or Sway) screen in a browser. View only.
+"""Show an extra Hyprland (or Sway) screen in a browser.
 
 Needs no packages, only the second_monitor folder beside it. Run it from a
 terminal inside your desktop session:

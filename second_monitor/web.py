@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from .frames import MODES
+from .input import accept_key
 from .perf import STEPS
 from .util import Problem, run
 
@@ -27,11 +28,12 @@ def tcp_state(sock):
 
 
 def make_handler(base, only_host, screen, viewer, page, perf=None,
-                 shared=None):
+                 shared=None, inputs=None):
     """Serve page() at base + "/". With only_host, refuse other names.
 
     shared is the session when its settings are kept on this computer, and
-    None when each browser keeps its own.
+    None when each browser keeps its own. inputs is what lets pages use the
+    keyboard and pointer here.
     """
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -67,6 +69,25 @@ def make_handler(base, only_host, screen, viewer, page, perf=None,
             # another open page, or this one reconnecting, undoes this
             screen.closing()
 
+        def control(self):
+            """A WebSocket on which the page sends keys and the pointer."""
+            self.close_connection = True
+            origin = urlsplit(self.headers.get("Origin", "")).netloc
+            key = self.headers.get("Sec-WebSocket-Key")
+            if not inputs or not inputs.allowed or not key or \
+                    origin != self.headers.get("Host"):
+                return self.reply(403, "text/plain", b"Refused")
+
+            def start():
+                self.send_response(101)
+                self.send_header("Upgrade", "websocket")
+                self.send_header("Connection", "Upgrade")
+                self.send_header("Sec-WebSocket-Accept", accept_key(key))
+                self.end_headers()
+
+            if not inputs.serve(self.connection, self.rfile.read, start):
+                self.reply(503, "text/plain", b"No input")
+
         def do_GET(self):
             url = urlsplit(self.path)
             # Without a code in the link, a web page open on this computer
@@ -87,6 +108,8 @@ def make_handler(base, only_host, screen, viewer, page, perf=None,
                                   json.dumps(shared.shared()).encode())
             if url.path == f"{base}/alive":
                 return self.hold()
+            if url.path == f"{base}/input":
+                return self.control()
             if url.path != f"{base}/frame":
                 return self.reply(404, "text/plain", b"Not found")
             try:

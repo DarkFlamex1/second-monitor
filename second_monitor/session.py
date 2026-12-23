@@ -8,6 +8,7 @@ from . import thunderbolt
 from .compositor import Hyprland, Sway
 from .frames import JPEG, Screen, Viewer
 from .hotspot import HOTSPOT_IP, Hotspot
+from .input import Inputs
 from .perf import PerfTest
 from .root import cpu_performance
 from .settings import PAGE as PAGE_SETTINGS, Settings
@@ -47,7 +48,7 @@ class Session:
         # differs between sessions, so that a page which stays open notices
         self.revision = int(time.time() * 1000)
         self.hotspot = self.cpu = self.screen = self.viewer = None
-        self.perf = self.server = None
+        self.perf = self.server = self.inputs = None
         self.fingerprint = None
         try:
             self.start()
@@ -71,7 +72,7 @@ class Session:
             host = s.address or lan_ip()
         # The hotspot's password already keeps others out. Elsewhere this
         # code does.
-        base = "" if self.hotspot else "/" + saved_code("link-code", 1, 6)
+        base = "" if self.hotspot else "/" + saved_code("link-code", 2, 6)
         only_host = f"{host}:{s.port}" if self.hotspot else None
         shown = "localhost" if s.via == "local" else host
         self.url = f"http{'s' * s.https}://{shown}:{s.port}{base}"
@@ -79,9 +80,11 @@ class Session:
         self.screen = Screen(comp, s.fps)
         self.viewer = Viewer(self.screen)
         self.perf = PerfTest(comp, self.screen, self.viewer, self.logs)
+        self.inputs = Inputs(self.screen)
+        self.inputs.allow(self.input_state() == "on")
         handler = make_handler(base, only_host, self.screen, self.viewer,
                                self.page, self.perf,
-                               self if self.on_change else None)
+                               self if self.on_change else None, self.inputs)
         try:
             server = Server((host, s.port), handler)
         except OSError as e:
@@ -106,16 +109,26 @@ class Session:
         # shared settings travel beside the defaults, which Reset goes back to
         s = Settings() if self.on_change else self.settings
         shared = json.dumps(self.shared()) if self.on_change else "null"
-        return PAGE.replace("__SHARED__", shared).replace("__SCALE__", f"{s.scale:g}").replace(
+        return PAGE.replace("__SHARED__", shared).replace(
+            "__INPUT__", json.dumps(self.input_state())).replace(
+            "__SCALE__", f"{s.scale:g}").replace(
             "__FPS__", str(s.fps)).replace(
             "__MODE__", s.picture if JPEG.lib else "exact").replace(
             "__LEVEL__", str(s.level)).replace(
             "__JPEG__", "true" if JPEG.lib else "false").encode()
 
+    def input_state(self):
+        """Whether pages can control this computer: on, off or https."""
+        s = self.settings
+        if not s.input:
+            return "off"
+        # others on the network could read every key, passwords too
+        return "https" if s.via == "lan" and not s.https else "on"
+
     def shared(self):
         # the revision first: if they change now, the page just asks again
         revision, s = self.revision, self.settings
-        return {"revision": revision,
+        return {"revision": revision, "input": self.input_state(),
                 "settings": {k: getattr(s, k) for k in PAGE_SETTINGS}}
 
     def change(self, changes):
@@ -135,6 +148,7 @@ class Session:
             self.screen.again()
         if new != old:
             self.settings = new
+            self.inputs.allow(self.input_state() == "on")
             self.revision += 1
 
     def set_performance(self, on):
@@ -164,6 +178,7 @@ class Session:
             if self.hotspot else None,
             "perf": {**self.perf.state(), "done": self.perf.done,
                      "text": self.perf.text},
+            "input": self.input_state(),
             "problem": self.problem()}
 
     def stop(self):
