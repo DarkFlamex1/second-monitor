@@ -1,17 +1,50 @@
 """A minimal Wayland client, and one that copies one screen's pixels."""
 import array
+import ctypes
 import mmap
 import os
 import socket
 import struct
 import tempfile
 import time
+import weakref
 
 HEAL = 0.25      # seconds without damage before a plain copy double-checks
+
+MEMCMP = ctypes.CDLL(None).memcmp
+MEMCMP.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t]
 
 
 class WaylandError(Exception):
     pass
+
+
+class Pixels:
+    """A captured picture, still in the memory the compositor wrote it to.
+
+    Can be sliced and compared like bytes. Copying it would take longer than
+    most other things we do with it.
+    """
+
+    def __init__(self, mem):
+        self.mem = mem
+        self.at = ctypes.addressof(ctypes.c_char.from_buffer(mem))
+
+    def __len__(self):
+        return len(self.mem)
+
+    def __getitem__(self, part):
+        return self.mem[part]
+
+    def __eq__(self, other):
+        return isinstance(other, Pixels) and len(self) == len(other) and \
+            not MEMCMP(self.at, other.at, len(self))
+
+
+def address(pixels):
+    """Where Pixels or bytes are in memory."""
+    return pixels.at if isinstance(pixels, Pixels) else \
+        ctypes.cast(ctypes.c_char_p(pixels), ctypes.c_void_p).value
 
 
 class Connection:
@@ -173,7 +206,7 @@ class Wayland(Connection):
     """Copies one output's pixels."""
 
     def setup(self):
-        self.pool = None
+        self.spare = []        # (spec, buffer, its memory), free to use
         self.stamp = 0.0       # when the compositor drew the last copy
         shm = self.get("wl_shm", 1)
         manager = self.get("zwlr_screencopy_manager_v1", 3)
@@ -183,10 +216,16 @@ class Wayland(Connection):
         self.manager, version = manager
         self.has_done = version >= 3
 
-    def ensure_buffer(self, spec):
-        if self.pool and self.pool[0] == spec:
-            return self.pool[1], self.pool[2]
-        self.drop_buffer()
+    def buffer(self, spec):
+        """A buffer that no frame uses any more, or a new one."""
+        while self.spare:  # frames put theirs back from other threads
+            made = self.spare.pop()
+            if made[0] == spec:
+                return made
+            self.send(made[1], 0)  # another size
+        return self.make_buffer(spec)
+
+    def make_buffer(self, spec):
         fmt, w, h, stride = spec
         # shared memory: a nameless file in the in-memory runtime folder
         with tempfile.TemporaryFile(dir=os.environ["XDG_RUNTIME_DIR"]) as f:
@@ -198,18 +237,12 @@ class Wayland(Connection):
         buf = self.new()
         self.send(pool, 0, struct.pack("=IiiiiI", buf, 0, w, h, stride, fmt))
         self.send(pool, 1)
-        self.pool = (spec, buf, mem)
-        return buf, mem
-
-    def drop_buffer(self):
-        if self.pool:
-            self.send(self.pool[1], 0)
-            self.pool[2].close()
-            self.pool = None
+        return spec, buf, mem
 
     def capture(self, wait_for_damage):
         """Return (format, w, h, stride, flipped, pixels), or None."""
         st = {"spec": None, "done": False, "end": None, "flags": 0}
+        made = None
 
         def on_frame(op, d):
             if op == 0:
@@ -234,9 +267,9 @@ class Wayland(Connection):
                 raise WaylandError("no answer to a screen copy")
             if st["end"] or not st["spec"]:
                 raise WaylandError("the screen copy was refused")
-            buf, mem = self.ensure_buffer(st["spec"])
+            made = self.buffer(st["spec"])
             self.send(frame, 2 if wait_for_damage else 0,
-                      struct.pack("=I", buf))
+                      struct.pack("=I", made[1]))
             if not self.pump(lambda: st["end"],
                              HEAL if wait_for_damage else 5):
                 if wait_for_damage:
@@ -244,7 +277,13 @@ class Wayland(Connection):
                 raise WaylandError("a screen copy timed out")
             if st["end"] == "failed":
                 raise WaylandError("the screen copy failed")
-            return (*st["spec"], bool(st["flags"] & 1), mem[:])
+            pixels = Pixels(made[2])
+            # not copied: the buffer is ours again once nobody uses the frame
+            weakref.finalize(pixels, self.spare.append, made).atexit = False
+            made = None
+            return (*st["spec"], bool(st["flags"] & 1), pixels)
         finally:
             self.handlers[frame] = None
             self.send(frame, 1)
+            if made:
+                self.spare.append(made)

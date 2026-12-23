@@ -9,7 +9,7 @@ import zlib
 from concurrent.futures import ThreadPoolExecutor
 
 from .compositor import fit
-from .wayland import Wayland, WaylandError
+from .wayland import MEMCMP, Wayland, WaylandError, address
 
 
 BAND = 32        # rows compared at a time
@@ -126,8 +126,7 @@ class Screen:
                 wl = None
                 time.sleep(0.2)
                 continue
-            old = self.frame
-            if old is None or old != got:
+            if self.frame != got:
                 with self.cond:
                     if not self.attached:
                         continue
@@ -181,7 +180,7 @@ class Jpeg:
                 self.lib.tjBufSize(MAX_WIDE, MAX_CHUNK, 0))
         out = ctypes.c_void_p(ctypes.addressof(mine.buf))
         size = ctypes.c_ulong(len(mine.buf))
-        start = ctypes.cast(ctypes.c_char_p(px), ctypes.c_void_p).value
+        start = address(px)
         # Pixel format 2 is R,G,B,x. For B,G,R,x this swaps red and blue, and
         # the page swaps them back, as it does for exact pieces.
         bad = self.lib.tjCompress2(
@@ -191,8 +190,6 @@ class Jpeg:
 
 
 JPEG = Jpeg()
-MEMCMP = ctypes.CDLL(None).memcmp
-MEMCMP.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t]
 
 # Picture modes: JPEG quality, how much smaller than the exact version a JPEG
 # must be to be worth it, and how far something must shrink by itself for JPEG
@@ -221,8 +218,7 @@ class Viewer:
         """Rectangles (x, y, w, h) covering what changed, or given cells."""
         done, open_ = [], {}
         if old is not None:  # compare in place: copying whole frames is slow
-            new_at, old_at = (ctypes.cast(ctypes.c_char_p(p), ctypes.c_void_p)
-                              .value for p in (new, old))
+            new_at, old_at = address(new), address(old)
         cols = range(0, w, CELL)
         for y in range(0, h, BAND):
             n = min(BAND, h - y)
