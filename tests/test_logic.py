@@ -287,6 +287,22 @@ class Changes(unittest.TestCase):
                 seen[r * w + x:r * w + x + pw] = b"\1" * pw
         self.assertEqual(sum(seen), w * h)
 
+    @unittest.skipUnless(frames.GATHER.lib, "needs pixman")
+    def test_gathering_is_the_same_with_and_without_pixman(self):
+        w, h, rnd = 1100, 150, random.Random(3)
+        stride = w * 4 + 64  # rows may have something after them
+        px = random.Random(4).randbytes(stride * h)
+        plain = frames.Gather()
+        plain.lib = None
+        for _ in range(200):
+            x, y = rnd.randrange(w), rnd.randrange(h)
+            rect = (x, y, rnd.randint(1, w - x), rnd.randint(1, h - y))
+            for step in (1, 8):
+                want = plain.rows(px, stride, rect, step)
+                for data in (px, pixels(px)):
+                    self.assertEqual(
+                        frames.GATHER.rows(data, stride, rect, step), want)
+
     @unittest.skipUnless(frames.JPEG.lib, "needs libjpeg-turbo")
     def test_pictures_become_jpeg_and_flat_parts_do_not(self):
         w, h = 256, 128

@@ -8,6 +8,7 @@ url="https://github.com/DarkFlamex1/second-monitor"
 license=(MIT)
 depends=(python python-gobject gtk4 libadwaita polkit iproute2 hicolor-icon-theme)
 optdepends=('libjpeg-turbo: picture modes other than exact'
+            'pixman: faster compressing'
             'openssl: HTTPS'
             'networkmanager: Thunderbolt and hotspot'
             'dnsmasq: Thunderbolt and hotspot'
