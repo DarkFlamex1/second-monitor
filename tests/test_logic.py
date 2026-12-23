@@ -2,6 +2,7 @@
 
     python3 -m unittest
 """
+import mmap
 import os
 import random
 import stat
@@ -20,6 +21,7 @@ from second_monitor.compositor import fit
 from second_monitor.frames import Viewer
 from second_monitor.hotspot import channel_problem, wifi_state
 from second_monitor.perf import PerfTest, middle
+from second_monitor.wayland import Pixels, Wayland
 from second_monitor.web import make_handler
 
 IW_DEV = """phy#0
@@ -145,7 +147,106 @@ class Browser:
         self.seq = seq
 
 
+def pixels(data):
+    mem = mmap.mmap(-1, len(data))
+    mem[:] = data
+    return Pixels(mem)
+
+
+class Buffers(unittest.TestCase):
+    """Captured pictures are used where they are, without a copy."""
+
+    def setUp(self):
+        self.wl = wl = Wayland.__new__(Wayland)
+        self.sent, self.made, wl.spare = [], [], []
+        wl.handlers, wl.has_done, wl.stamp = {}, True, 0.0
+        wl.manager, wl.output, ids = 1, 2, iter(range(100, 999))
+        self.answer = True
+
+        def new(handler=None):
+            at = next(ids)
+            wl.handlers[at] = handler
+            return at
+
+        def send(obj, op, data=b"", fd=None):
+            self.sent.append((obj, op))
+
+        def pump(done, timeout):
+            on = [h for h in wl.handlers.values() if h][-1]
+            if not done():
+                if not self.asked:
+                    self.asked = True
+                    on(0, struct.pack("=IIII", 1, *self.size, self.size[0] * 4))
+                    on(6, b"")
+                elif self.answer:
+                    self.made_last[2][:] = bytes([self.shade]) * (
+                        self.size[0] * self.size[1] * 4)
+                    on(2, struct.pack("=III", 0, 1, 0))
+            return done()
+
+        def make(spec):
+            self.made.append((spec, new(), mmap.mmap(-1, spec[2] * spec[3])))
+            return self.made[-1]
+
+        pick = wl.buffer
+
+        def buffer(spec):
+            self.made_last = pick(spec)
+            return self.made_last
+
+        wl.new, wl.send, wl.pump = new, send, pump
+        wl.make_buffer, wl.buffer = make, buffer
+        self.size = 8, 4
+
+    def shoot(self, shade):
+        self.asked, self.shade = False, shade
+        return self.wl.capture(True)
+
+    def test_a_frame_in_use_is_never_overwritten(self):
+        kept = [self.shoot(i) for i in range(4)]
+        for i, frame in enumerate(kept):
+            self.assertEqual(frame[5][:], bytes([i]) * 128)
+        self.assertEqual(len(self.made), 4)
+
+    def test_buffers_are_used_again(self):
+        old = None
+        for i in range(20):
+            new = self.shoot(i)
+            self.assertNotEqual(old, new)
+            old = new
+        self.assertEqual(len(self.made), 2)
+
+    def test_nothing_new_gives_the_buffer_back(self):
+        self.answer = False
+        for i in range(5):
+            self.assertIsNone(self.shoot(i))
+        self.assertEqual(len(self.made), 1)
+
+    def test_other_size_drops_old_buffers(self):
+        self.shoot(1)
+        self.size = 16, 4
+        frame = self.shoot(2)
+        self.assertEqual(len(frame[5]), 256)
+        self.assertIn((self.made[0][1], 0), self.sent)
+
+
 class Changes(unittest.TestCase):
+    def test_pixels_work_like_bytes(self):
+        w, h = 300, 100
+        old = picture(w, h)
+        new = bytearray(old)
+        new[(50 * w + 280) * 4] ^= 1
+        a, b = pixels(old), pixels(new)
+        self.assertEqual(a, pixels(old))
+        self.assertNotEqual(a, b)
+        want = Viewer.rects(w, h, w * 4, bytes(new), old)
+        self.assertEqual(Viewer.rects(w, h, w * 4, b, a), want)
+        self.assertEqual(len(want), 1)
+        for mode in frames.MODES:
+            self.assertEqual(
+                Viewer.pack(b, w * 4, (0, 0, w, h), mode, 6),
+                Viewer.pack(bytes(new), w * 4, (0, 0, w, h), mode, 6))
+
     def test_browser_ends_up_with_the_same_pixels(self):
         w, h, rnd = 1300, 331, random.Random(5)  # not multiples of a cell
         screen = FakeScreen()
