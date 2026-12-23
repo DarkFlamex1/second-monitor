@@ -546,6 +546,36 @@ class Helper(unittest.TestCase):
                 self.assertEqual(code, 2)
                 self.assertRegex(out, f"^error .*{why}")
 
+    def hold(self, words, then=""):
+        """What it does to the graphics card and one CPU, given these."""
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(d + "/cpu0/cpufreq")
+            mode = d + "/cpu0/cpufreq/energy_performance_preference"
+            with open(mode, "w") as f:
+                f.write("balance_power\n")
+            out = self.load(f"""
+                cpus={shlex.quote(d)}
+                nvidia-smi() {{
+                  case $1 in --format*) echo '2100, 6001' ;;
+                    *) echo "$*" >&3 ;; esac; }}
+                exec 3>&1
+                cpu < <(printf '{words}'; {then or ':'})""")
+            with open(mode) as f:
+                self.assertEqual(f.read(), "balance_power\n")
+        return out.splitlines()
+
+    def test_card_is_held_only_when_told(self):
+        fast = ["--lock-memory-clocks=5400,6001",
+                "--lock-gpu-clocks=1260,2100"]
+        rest = ["--reset-gpu-clocks", "--reset-memory-clocks"]
+        self.assertEqual(self.hold(""), ["ready"])
+        self.assertEqual(self.hold("rest\\nodd; id\\n"), ["ready"])
+        self.assertEqual(self.hold("fast\\nrest\\n"), ["ready", *fast, *rest])
+        # it ends without a word, as when the app is killed
+        self.assertEqual(self.hold("fast\\n"), ["ready", *fast, *rest])
+        self.assertEqual(self.hold("fast\\n", "sleep .5; kill $$"),
+                         ["ready", *fast, *rest])
+
     def test_wifi_config(self):
         wide = self.load("config name password 40 5200")
         self.assertIn("vht_center_freq1=5210", wide)

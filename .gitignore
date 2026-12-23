@@ -10,3 +10,6 @@ monitor_before_hotspot.py
 packaging/pkg/
 packaging/src/
 *.pkg.tar.*
+
+# Built by build-video
+second_monitor/libvideo.so

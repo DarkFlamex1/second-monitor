@@ -57,9 +57,10 @@ border:1px solid #4a4d55;border-radius:6px;height:32px;padding:0 14px}
 aria-label=Width> × <input id=ch type=number min=320 max=8192
 aria-label=Height> <button id=apply>Apply</button></div>
 <label>Desktop scale <select id=scale></select></label>
-<label>Picture (1-4) <select id=mode>
+<label>Picture (1-5) <select id=mode>
 <option value=exact>1 Exact<option value=balanced>2 Balanced
-<option value=fast>3 Fast<option value=fastest>4 Fastest</select></label>
+<option value=fast>3 Fast<option value=fastest>4 Fastest
+<option value=video>5 Video (NVIDIA)</select></label>
 <p class=hint id=modehint></p>
 <label>Compression <select id=level>
 <option value=1>Light<option value=3>Medium<option value=6>Strong
@@ -98,7 +99,7 @@ gl.linkProgram(p); gl.useProgram(p);
 const u = n => gl.getUniformLocation(p, n);
 const uh = u('h'), ub = u('bgr'), uf = u('flip');
 let log = [], last = null, rtts = [];
-let W = 0, H = 0, S = 0, seq = -1, tex = null;
+let W = 0, H = 0, S = 0, seq = -1, tex = null, vtex = null;
 
 // ---- settings, kept in this browser until --scale or --fps changes, or
 // shared with the app on the Linux computer when it runs
@@ -144,6 +145,11 @@ async function send(changes) {
   sending--;
 }
 async function listen(headers) {  // every frame says which settings it is on
+  const why = headers.get('X-No-Video') || '';
+  if (set.mode === 'video' && why !== linuxNoVideo) {
+    if (why || noVideo === linuxNoVideo) noVideo = why;
+    linuxNoVideo = why; show();
+  }
   if (!SHARED) return;
   if (headers.get('X-Perf') && !rec) perfTest();
   const now = +headers.get('X-Settings');
@@ -164,6 +170,10 @@ function shape(w, h, stride) {
   gl.deleteTexture(tex); tex = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, tex);
   gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, stride, h);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.deleteTexture(vtex); vtex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, vtex);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
   gl.viewport(0, 0, w, h);
@@ -191,6 +201,73 @@ const inflate = async b => new Uint8Array(await new Response(
 const unjpeg = b => createImageBitmap(new Blob([b], {type:'image/jpeg'}),
                                       {colorSpaceConversion:'none'});
 
+// ---- video: whole pictures while things move, for the "video" mode
+let film = null, slips = 0, linuxNoVideo = '';
+let noVideo = window.VideoDecoder ? '' : isSecureContext ?
+  'this browser cannot decode it' : 'browsers only allow it over HTTPS';
+const using = () => set.mode === 'video' && noVideo && !linuxNoVideo ?
+  'balanced' : set.mode;
+function codecOf(b) {  // the name of this HEVC stream, from its own header
+  for (let i = 0; i < b.length - 40; i++) {
+    if (b[i] || b[i + 1] || b[i + 2] !== 1 || (b[i + 3] >> 1 & 63) !== 33)
+      continue;
+    const p = [];
+    for (let j = i + 6, zeros = 0; p.length < 12; j++) {
+      if (zeros >= 2 && b[j] === 3) { zeros = 0; continue; }
+      zeros = b[j] ? 0 : zeros + 1; p.push(b[j]);
+    }
+    let fits = 0;
+    for (let k = 0; k < 32; k++)
+      if (p[1 + (k >> 3)] >> (7 - k % 8) & 1) fits += 2 ** k;
+    const limits = p.slice(5, 11);
+    while (limits.length && !limits.at(-1)) limits.pop();
+    return ['hev1', p[0] & 31, fits.toString(16),
+            (p[0] & 32 ? 'H' : 'L') + p[11],
+            ...limits.map(v => v.toString(16).toUpperCase())].join('.');
+  }
+  throw Error('odd video');
+}
+function endFilm() {
+  if (film && film.decoder.state !== 'closed') film.decoder.close();
+  film = null;
+}
+async function unfilm(key, data, w, h) {  // returns a VideoFrame
+  if (key) {
+    const config = {codec:codecOf(data), codedWidth:w, codedHeight:h,
+                    optimizeForLatency:true};
+    const name = JSON.stringify(config);
+    if (!film || film.name !== name || film.decoder.state === 'closed') {
+      endFilm();
+      if (!(await VideoDecoder.isConfigSupported(config)).supported) {
+        slips = Infinity; throw Error('this browser cannot decode it'); }
+      const mine = {name, at:0, ok:null, bad:null};
+      mine.decoder = new VideoDecoder({
+        output: f => { if (mine.ok) mine.ok(f); else f.close(); mine.ok = null; },
+        error: e => mine.bad && mine.bad(e)});
+      mine.decoder.configure(config);
+      film = mine;
+    }
+  }
+  if (!film) throw Error('no start of the video');
+  const mine = film;
+  let late;
+  try {
+    return await new Promise((ok, bad) => {
+      mine.ok = ok; mine.bad = bad;
+      late = setTimeout(() => { mine.ok = null;
+        bad(Error('the decoder does not answer')); }, 2000);
+      mine.decoder.decode(new EncodedVideoChunk(
+        {type:key ? 'key' : 'delta', timestamp:mine.at++ * 16667, data}));
+    });
+  } finally { clearTimeout(late); }
+}
+function slipped(e) {  // start the video again, or do without
+  console.warn('Video:', e);
+  endFilm();
+  if (!document.hidden && ++slips >= 3) {
+    noVideo = e.message || String(e); show(); }
+}
+
 let query = '', timer;
 function measure() {
   const clamp = v => Math.min(8192, Math.max(320, Math.round(v)));
@@ -199,7 +276,7 @@ function measure() {
   else if (set.res.includes('x')) [w, h] = set.res.split('x').map(Number);
   else if (set.res !== 'match') { w *= +set.res; h *= +set.res; }
   query = `w=${clamp(w)}&h=${clamp(h)}&scale=${set.scale}&fps=${set.fps}` +
-    `&mode=${set.mode}&level=${set.level}`;
+    `&mode=${using()}&level=${set.level}`;
   place();
 }
 addEventListener('resize', () => {
@@ -216,11 +293,14 @@ const HINTS = {
   balanced: 'Keeps text sharp and compresses pictures, ' +
     'then sharpens them when nothing is moving.',
   fast: 'Compresses more while things move, then sharpens when they stop.',
-  fastest: 'Looks rough during movement, then sharpens when it stops.'};
+  fastest: 'Looks rough during movement, then sharpens when it stops.',
+  video: 'The least delay. Shows video while things move, ' +
+    'then exact pixels when they stop.'};
 function show() {
   if (!JPEG) set.mode = 'exact';
   $('mode').value = set.mode; $('mode').disabled = !JPEG;
-  $('modehint').textContent = JPEG ? HINTS[set.mode]
+  $('modehint').textContent = JPEG ? set.mode === 'video' && noVideo ?
+    `Using Balanced, as there is no video: ${noVideo}.` : HINTS[set.mode]
     : 'Other modes need libjpeg-turbo on the Linux computer.';
   if (![...$('level').options].some(o => +o.value === set.level))
     $('level').add(new Option('Level ' + set.level, set.level));
@@ -284,7 +364,7 @@ addEventListener('keydown', e => {
   if (k === 'm') menu($('menu').hidden);
   else if (k === 's') change('stats', !set.stats);
   else if (k === 'w') change('awake', !set.awake);
-  else if ('1234'.includes(k) && e.target.type !== 'number')
+  else if ('12345'.includes(k) && e.target.type !== 'number')
     { if (JPEG) change('mode', Object.keys(HINTS)[k - 1]); }
   else if (k === 'escape') menu(false);
   else if (k === 'enter' && (e.target === $('cw') || e.target === $('ch')))
@@ -480,7 +560,7 @@ function stats() {
     ['Screen changed', last ? (l.part * 100).toFixed(0) + '%' : '–'],
     ['Resolution', `${W} × ${H}`],
     ['Desktop scale', Math.round(set.scale * 100) + '%'],
-    ['Picture', set.mode + (zoom === 1 ? ', 1:1'
+    ['Picture', (set.mode === 'video' && noVideo ? 'balanced' : set.mode) + (zoom === 1 ? ', 1:1'
       : `, shown at ${Math.round(zoom * 100)}%`)],
     ['Exact right now', Math.floor(100 - jpegPart * 100) + '%'],
     ['Wi-Fi kept awake', set.awake ? 'yes' : 'no']];
@@ -500,7 +580,9 @@ show();
 setTimeout(() => { shown = true; m.textContent = ''; }, 6000);
 
 async function loop() {
-  for (;;) {
+  let steady = 0;
+  next: for (;;) {
+    let moving = null;
     try {
       const t0 = performance.now();
       const r = await fetch(`frame?seq=${seq}&${query}`, {cache:'no-store'});
@@ -514,21 +596,37 @@ async function loop() {
       for (let i = 44; i < b.byteLength;) {
         const box = [g(i), g(i + 4), g(i + 8), g(i + 12)], len = g(i + 20);
         const z = new Uint8Array(b, i + 24, len);
-        jobs.push((g(i + 16) ? unjpeg(z) : inflate(z)).then(a => [box, a]));
+        const kind = g(i + 16);
         i += 24 + len;
+        if (kind < 2) {
+          jobs.push((kind ? unjpeg(z) : inflate(z)).then(a => [box, a]));
+          continue;
+        }
+        try { moving = await unfilm(kind === 3, z, g(4), g(8)); }
+        catch (e) { slipped(e); seq = -1; continue next; }
       }
       const parts = await Promise.all(jobs);
       shape(g(4), g(8), g(12));
-      let area = 0;
+      let area = moving ? W * H : 0;
+      if (moving) {
+        gl.bindTexture(gl.TEXTURE_2D, vtex);
+        // only this call, not texSubImage2D, stays on the graphics card
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE,
+                      moving);
+        moving.close();
+        if (++steady > 100) slips = steady = 0;
+      } else gl.bindTexture(gl.TEXTURE_2D, tex);
       for (const [box, a] of parts) {
         area += box[2] * box[3];
         gl.texSubImage2D(gl.TEXTURE_2D, 0, ...box,
                          gl.RGBA, gl.UNSIGNED_BYTE, a);
         if (a.close) a.close();
       }
-      gl.uniform1i(uh, H); gl.uniform1i(ub, g(16) & 1);
-      gl.uniform1i(uf, g(16) >> 1 & 1);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      if (!(g(16) & 8)) {  // else the video stays until all pieces are here
+        gl.uniform1i(uh, H); gl.uniform1i(ub, g(16) & 1);
+        gl.uniform1i(uf, g(16) >> 1 & 1);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+      }
       seq = g(0);
       const at = performance.now(), wait = f(20), pack = f(24);
       const cap = f(32); jpegPart = f(36);
@@ -596,7 +694,8 @@ async function perfTest() {
   if (rec) return;
   release();
   menu(false);
-  rec = {frames:[], pings:[], step:'idle', settings:{...set, width:W,
+  rec = {frames:[], pings:[], step:'idle', settings:{...set,
+         mode:set.mode === 'video' && noVideo ? 'balanced' : set.mode, width:W,
          height:H, browser:navigator.userAgent}};
   try {
     const go = await post('start');

@@ -9,14 +9,17 @@ import stat
 import struct
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
+import weakref
 import zlib
 from http.server import ThreadingHTTPServer
 from unittest import mock
 
 from second_monitor import frames, util
+from second_monitor.video import Picture, VideoError
 from second_monitor.compositor import fit
 from second_monitor.frames import Viewer
 from second_monitor.hotspot import channel_problem, wifi_state
@@ -106,13 +109,14 @@ class FakeScreen:
     """Hands out frames without a compositor."""
 
     def __init__(self):
-        self.seq, self.frame = 0, None
+        self.seq, self.frame, self.problem = 0, None, None
+        self.failed = 0
 
     def show(self, w, h, px):
         self.seq += 1
         self.frame = (1, w, h, w * 4, False, px)
 
-    def newer(self, seq, timeout):
+    def newer(self, seq, timeout, video=False):
         return self.seq, self.frame, 0.0, 0.0
 
     def seen(self):
@@ -312,6 +316,179 @@ class Changes(unittest.TestCase):
                                      "fast", 6)[0])
         self.assertFalse(Viewer.pack(picture(w, h), w * 4, (0, 0, w, h),
                                      "exact", 6)[0])
+
+
+class FakeVideo:
+    """Makes "video" that names the picture it is of."""
+
+    def __init__(self):
+        self.spare, self.keys, self.broken = [], [], False
+
+    def encode(self, number, key):
+        if self.broken:
+            raise VideoError("broken")
+        self.keys.append(key)
+        return key, b"%d" % number, 0.0, 0.0
+
+
+class Ending(unittest.TestCase):
+    def test_closing_lets_go_of_the_encoder(self):
+        """Or the driver hangs when the program ends."""
+        class Encoder:
+            spare = []
+
+        wl = Wayland.__new__(Wayland)
+        wl.sock, wl.fds = mock.Mock(), []
+        wl.itself = wl  # as its handlers do, so it is not freed at once
+        wl.video = Encoder()
+        gone = weakref.ref(wl.video)
+        wl.close()
+        self.assertIsNone(gone())
+
+
+class Film(unittest.TestCase):
+    """Video while things move, exact pieces after."""
+
+    def setUp(self):
+        self.screen, self.video = FakeScreen(), FakeVideo()
+        self.screen.no_video = lambda why: self.said.append(str(why))
+        self.viewer, self.said = Viewer(self.screen), []
+        self.addCleanup(self.viewer.workers.shutdown)
+        self.px, self.seq, self.hold = {}, -1, False
+        self.w, self.h = 1300, 331
+        self.now = bytearray(self.w * self.h * 4)
+
+    def ask(self):
+        body = self.viewer.next(self.seq, "video", 1)
+        if not body:
+            return None
+        self.seq, w, h = struct.unpack_from("<III", body)
+        self.hold = bool(body[16] & 8)
+        at, kinds = 44, []
+        while at < len(body):
+            x, y, pw, ph, kind, size = struct.unpack_from("<6I", body, at)
+            at += 24
+            kinds.append(kind)
+            if kind == 0:
+                data = zlib.decompress(body[at:at + size])
+                for r in range(ph):
+                    self.px[x, y + r, pw] = data[r * pw * 4:(r + 1) * pw * 4]
+            at += size
+        return kinds
+
+    def still(self):
+        self.screen.show(self.w, self.h, bytes(self.now))
+
+    def move(self):
+        self.screen.show(self.w, self.h, Picture(self.video, 1))
+
+    def settle(self):
+        steps = 0
+        while self.hold or not steps:
+            self.assertEqual(set(self.ask()) - {0}, set())
+            steps += 1
+        return steps
+
+    def shown(self):
+        whole = bytearray(len(self.now))
+        for (x, y, pw), row in self.px.items():
+            at = (y * self.w + x) * 4
+            whole[at:at + pw * 4] = row
+        return bytes(whole)
+
+    def test_exact_again_once_still(self):
+        self.move()
+        self.assertEqual(self.ask(), [3])
+        self.move()
+        self.assertEqual(self.ask(), [2])
+        self.now[:] = picture(self.w, self.h)
+        self.still()
+        self.assertGreater(self.settle(), 1)  # too much for one answer
+        self.assertEqual(self.shown(), bytes(self.now))
+
+    def test_only_what_changed_is_sent_after_video(self):
+        self.still()
+        self.ask()
+        self.move()
+        self.ask()
+        self.now[(100 * self.w + 300) * 4] = 9
+        self.still()
+        self.px = {}
+        self.assertEqual(self.ask(), [0])
+        self.assertFalse(self.hold)
+        self.assertEqual(len(self.px), frames.BAND)
+
+    def test_moving_again_before_all_is_exact(self):
+        rnd = random.Random(8)
+        self.move()
+        self.ask()
+        for _ in range(6):
+            for _ in range(3):  # noise in some rows, so several steps
+                at = rnd.randrange(self.h - 60) * self.w * 4
+                self.now[at:at + 60 * self.w * 4] = \
+                    rnd.randbytes(60 * self.w * 4)
+            self.still()
+            self.ask()
+            self.move()
+            self.assertEqual(self.ask(), [2])
+            self.assertFalse(self.hold)
+        self.still()
+        self.settle()
+        # later pieces may be cut differently, so look at rows in order
+        self.assertEqual(self.shown(), bytes(self.now))
+
+    def test_a_page_that_lost_its_place_starts_the_video_again(self):
+        self.move()
+        self.ask()
+        self.seq = -1
+        self.assertEqual(self.ask(), [3])
+
+    def test_broken_video_is_told_and_pieces_follow(self):
+        self.video.broken = True
+        self.move()
+        self.assertIsNone(self.ask())
+        self.assertEqual(self.said, ["broken"])
+        self.still()
+        self.assertTrue(self.ask())
+        self.assertFalse(self.hold)
+
+    def test_card_is_held_while_there_is_video(self):
+        comp, said = mock.Mock(), []
+        with mock.patch.object(frames.Screen, "loop"):
+            screen = frames.Screen(comp, 60)
+        screen.hold = said.append
+
+        def wait(want):
+            end = time.monotonic() + 3
+            while said != want and time.monotonic() < end:
+                time.sleep(0.02)
+            self.assertEqual(said, want)
+
+        self.addCleanup(screen.stop)
+        screen.seen()
+        screen.attached = True
+        time.sleep(0.4)
+        self.assertEqual(said, [])
+        screen.filmed = time.monotonic()
+        wait([True])
+        screen.filmed -= frames.HOLD
+        wait([True, False])
+        screen.filmed = time.monotonic()
+        wait([True, False, True])
+        screen.closing()  # the page closes
+        wait([True, False, True, False])
+
+    def test_giving_up_and_trying_again_later(self):
+        screen = frames.Screen.__new__(frames.Screen)
+        screen.video, screen.plain, screen.failed = True, -9, 0
+        screen.problem = None
+        self.assertTrue(screen.filming())
+        for _ in range(frames.TRIES):
+            screen.no_video("why")
+        self.assertFalse(screen.filming())
+        self.assertEqual(screen.problem, "why")
+        screen.failed, screen.plain = 0, time.monotonic()
+        self.assertFalse(screen.filming())  # another page cannot show it
 
 
 class Perf(unittest.TestCase):

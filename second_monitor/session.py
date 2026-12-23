@@ -10,7 +10,7 @@ from .frames import JPEG, Screen, Viewer
 from .hotspot import HOTSPOT_IP, Hotspot
 from .input import Inputs
 from .perf import PerfTest
-from .root import cpu_performance
+from .root import card_can_be_held, full_speed
 from .settings import PAGE as PAGE_SETTINGS, Settings
 from .util import Problem, saved_code
 from .web import Server, certificate, lan_ip, make_handler
@@ -76,8 +76,9 @@ class Session:
         only_host = f"{host}:{s.port}" if self.hotspot else None
         shown = "localhost" if s.via == "local" else host
         self.url = f"http{'s' * s.https}://{shown}:{s.port}{base}"
-        self.set_performance(s.performance)
+        self.set_performance(s.performance, s.picture)
         self.screen = Screen(comp, s.fps)
+        self.screen.hold = self.hold_card
         self.viewer = Viewer(self.screen)
         self.perf = PerfTest(comp, self.screen, self.viewer, self.logs)
         self.inputs = Inputs(self.screen)
@@ -141,8 +142,9 @@ class Session:
     def apply(self, new):
         """Use settings that need no restart."""
         old = self.settings
-        if new.performance != old.performance:
-            self.set_performance(new.performance)
+        if new.performance != old.performance or \
+                new.performance and new.picture != old.picture:
+            self.set_performance(new.performance, new.picture)
         if new.position != old.position:
             self.screen.comp.position = new.position
             self.screen.again()
@@ -151,12 +153,19 @@ class Session:
             self.inputs.allow(self.input_state() == "on")
             self.revision += 1
 
-    def set_performance(self, on):
+    def set_performance(self, on, picture):
         if on and not self.cpu:
-            self.cpu = cpu_performance()
+            self.cpu = full_speed(picture == "video")
+            if self.screen:
+                self.screen.held = False  # so that it is told again
         elif not on and self.cpu:
             self.cpu.stop()
             self.cpu = None
+
+    def hold_card(self, on):
+        """Called when video starts, and when there was none for a while."""
+        if self.cpu and card_can_be_held():
+            self.cpu.say("fast" if on else "rest")
 
     def problem(self):
         """What broke since the start, or None."""

@@ -2,7 +2,9 @@
 # The only part of SecondMonitor that runs as root. It does a few fixed things
 # and checks every argument itself, as it may not trust whoever starts it.
 #
-#   helper cpu                                  CPU at full speed
+#   helper cpu                                  CPU at full speed; and NVIDIA
+#                                               cards from "fast" to "rest"
+#                                               on stdin
 #   helper hotspot INTERFACE CHANNEL MHZ PORT   Wi-Fi; name and password on stdin
 #   helper firewall add|remove PORT             ufw rules for the cable
 #
@@ -23,8 +25,30 @@ number() {  # is $1 a plain number from $2 to $3?
 
 # ------------------------------------------------------------------------ cpu
 
+cpus=/sys/devices/system/cpu
+held=
+
+card_fast() {  # keep NVIDIA cards from slowing down between video frames
+  local most memory
+  IFS=', ' read -r most memory < <(nvidia-smi --format=csv,noheader,nounits \
+    --query-gpu=clocks.max.graphics,clocks.max.memory)
+  number "${most:-0}" 100 9999 && number "${memory:-0}" 100 99999 || return
+  held=1
+  # not every card lets the memory be set
+  nvidia-smi --lock-memory-clocks=$((memory * 9 / 10)),$memory
+  nvidia-smi --lock-gpu-clocks=$((most * 6 / 10)),$most
+} >&2
+
+card_rest() {
+  [ -n "$held" ] || return 0
+  held=
+  nvidia-smi --reset-gpu-clocks
+  nvidia-smi --reset-memory-clocks
+} >&2
+
 cpu_restore() {
   trap '' INT TERM HUP
+  card_rest
   for i in "${!old[@]}"; do
     # leave it alone if something else changed it meanwhile
     [ "$(cat "${files[i]}")" != performance ] ||
@@ -33,7 +57,9 @@ cpu_restore() {
 } 2>/dev/null
 
 cpu() {
-  files=(/sys/devices/system/cpu/cpu[0-9]*/cpufreq/energy_performance_preference)
+  shopt -s nullglob
+  files=("$cpus"/cpu[0-9]*/cpufreq/energy_performance_preference)
+  shopt -u nullglob
   old=()
   trap cpu_restore EXIT
   trap 'exit 1' INT TERM HUP
@@ -44,7 +70,12 @@ cpu() {
       { echo "error could not change it"; exit 1; }
   done
   echo ready
-  cat >/dev/null
+  while read -r word; do
+    case $word in
+      fast) card_fast ;;
+      rest) card_rest ;;
+    esac
+  done
 }
 
 # -------------------------------------------------------------------- hotspot
@@ -226,4 +257,6 @@ main() {
   esac
 }
 
-[[ ${BASH_SOURCE[0]} != "$0" ]] || main "$@"  # not when a test loads it
+# Not when a test loads it. It ends within this line, as bash would read on in
+# the file, which may have changed meanwhile.
+[[ ${BASH_SOURCE[0]} != "$0" ]] || { main "$@"; exit; }

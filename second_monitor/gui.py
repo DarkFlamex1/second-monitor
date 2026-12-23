@@ -26,7 +26,7 @@ ICONS = os.path.join(ROOT, "icons")  # only in a source folder
 VIAS = [("thunderbolt", "Thunderbolt cable"), ("hotspot", "Wi-Fi hotspot"),
         ("lan", "Local network"), ("local", "This computer (SSH tunnel)")]
 PICTURES = [("exact", "Exact"), ("balanced", "Balanced"), ("fast", "Fast"),
-            ("fastest", "Fastest")]
+            ("fastest", "Fastest"), ("video", "Video (NVIDIA)")]
 LEVELS = [(1, "Light"), (3, "Medium"), (6, "Strong"), (9, "Maximum")]
 RATES = [(n, f"{n} fps") for n in (10, 15, 30, 60)]
 SCALES = [(n, f"{n * 100:g}%") for n in (1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0)]
@@ -473,7 +473,8 @@ class Window(Adw.ApplicationWindow):
         g = self.group(page, "Picture",
                        "Changes apply at once, also in the open page.")
         self.setting(g, "picture", "Mode", PICTURES,
-                     "Exact is sharpest. Fastest is smoothest on slow Wi-Fi")
+                     "Exact is sharpest. Fastest is smoothest on slow Wi-Fi. "
+                     "Video has the least delay, with an NVIDIA card")
         self.setting(g, "level", "Compression", LEVELS,
                      "Light suits a cable, Strong suits Wi-Fi")
         self.setting(g, "fps", "Frame rate limit", RATES)
@@ -540,7 +541,8 @@ class Window(Adw.ApplicationWindow):
                      text="Whoever opens the page can control this computer. "
                           "On the local network this needs HTTPS")
         self.setting(g, "performance", "Performance mode", text="Keeps the "
-                     "CPU at full speed while on. Uses more power")
+                     "CPU at full speed while on, and an NVIDIA card while "
+                     "there is video. Uses more power")
         self.setting(g, "notifications", "Notifications",
                      text="When the other computer connects or leaves")
 
