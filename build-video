@@ -1,0 +1,6 @@
+#!/bin/sh
+# Builds the part for the video picture mode, which needs an NVIDIA card.
+# Needs a C compiler, and the headers of ffmpeg, Mesa's gbm and libglvnd.
+cd "$(dirname "$0")/second_monitor" &&
+exec ${CC:-cc} -O2 -Wall -shared -fPIC $CFLAGS -o libvideo.so video.c $LDFLAGS \
+  -lgbm -lEGL -lGLESv2 -ldl -lavcodec -lavutil

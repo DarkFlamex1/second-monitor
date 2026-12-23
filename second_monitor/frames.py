@@ -9,6 +9,7 @@ import zlib
 from concurrent.futures import ThreadPoolExecutor
 
 from .compositor import fit
+from .video import Picture, VideoError
 from .wayland import MEMCMP, Wayland, WaylandError, address
 
 
@@ -19,6 +20,9 @@ MAX_WIDE = 1024  # and most columns
 STILL = 0.3      # seconds without changes before lossy parts are made exact
 REFINE = 150_000  # about how many bytes of that to send at once
 CLOSED = 2       # seconds from closing the page to removing the screen
+PLAIN = 1.5      # seconds without video after a page asked for none
+TRIES = 3        # how often video may fail in a row before we give up
+HOLD = 30        # seconds to keep the graphics card fast after video
 LOST = 30        # the same when the page just goes quiet (Wi-Fi, sleep)
 
 # wl_shm formats: bytes in memory are B,G,R,x or R,G,B,x
@@ -43,7 +47,15 @@ class Screen:
         self.stopped = False
         self.deadline = 0.0    # when to remove the screen
         self.warned = None
-        threading.Thread(target=self.loop, daemon=True).start()
+        self.video = False     # the page wants video
+        self.plain = -PLAIN    # when a page last asked for something else
+        self.failed = 0        # how often in a row video did not work
+        self.problem = None    # why there is no video
+        self.filmed = -HOLD    # when the last frame of video was made
+        self.held = False      # whether the graphics card is kept fast
+        self.hold = lambda on: None
+        self.capturing = threading.Thread(target=self.loop, daemon=True)
+        self.capturing.start()
         threading.Thread(target=self.watch, daemon=True).start()
 
     def seen(self):
@@ -56,6 +68,10 @@ class Screen:
     def watch(self):
         while not self.stopped:
             time.sleep(0.25)
+            busy = self.attached and time.monotonic() - self.filmed < HOLD
+            if busy != self.held:
+                self.held = busy
+                self.hold(busy)
             if self.attached and time.monotonic() > self.deadline:
                 with self.size_lock:
                     if time.monotonic() > self.deadline:
@@ -75,9 +91,26 @@ class Screen:
         with self.size_lock:
             self.stopped = True
             self.detach()
+        # it lets go of the video encoder: NVIDIA's driver can hang when the
+        # program ends with one open
+        self.capturing.join(3)
 
-    def configure(self, w, h, scale, fps):
+    def filming(self):
+        """Whether to leave pictures on the graphics card, for video."""
+        return self.video and self.failed < TRIES and \
+            time.monotonic() - self.plain > PLAIN
+
+    def no_video(self, why):
+        self.failed += 1
+        if self.failed == TRIES:
+            self.problem = str(why)
+            print(f"No video: {why}", flush=True)
+
+    def configure(self, w, h, scale, fps, video=False):
         self.gap = 1 / fps
+        self.video = video
+        if not video:  # another page may want it, but this one cannot use it
+            self.plain = time.monotonic()
         want = fit(w, h, scale)
         with self.size_lock:
             if self.stopped:
@@ -85,6 +118,7 @@ class Screen:
             if not self.attached:
                 self.comp.create()
                 self.attached = True
+                self.failed, self.problem = 0, None
             if want != self.size or self.redo:
                 self.redo = False
                 self.size = want
@@ -106,19 +140,25 @@ class Screen:
                 time.sleep(0.03)
                 continue
             start = time.monotonic()
+            film = False
             try:
                 if wl is None:
                     wl = Wayland(self.comp.name)
                     got = wl.capture(False)
                 else:
-                    got = wl.capture(True) or wl.capture(False)
-                if got[0] not in BGR | RGB:
+                    film = self.filming()
+                    got = wl.capture(True, film)
+                    film = False  # what fails from here on is not video
+                    got = got or wl.capture(False)
+                if not isinstance(got[5], Picture) and got[0] not in BGR | RGB:
                     raise WaylandError(
                         f"pixel format {got[0]:#x} is not supported; "
                         "use an 8-bit mode for this screen")
                 self.warned = None
-            except (WaylandError, OSError) as e:
-                if self.attached and str(e) != self.warned:
+            except (WaylandError, VideoError, OSError) as e:
+                if film and self.attached:
+                    self.no_video(e)
+                elif self.attached and str(e) != self.warned:
                     self.warned = str(e)
                     print(f"Capture: {e}; retrying", flush=True)
                 if wl:
@@ -139,10 +179,14 @@ class Screen:
         if wl:
             wl.close()
 
-    def newer(self, seq, timeout):
+    def newer(self, seq, timeout, video=False):
+        def usable():
+            return self.frame and (
+                video or not isinstance(self.frame[5], Picture))
+
         with self.cond:
-            self.cond.wait_for(lambda: self.frame and self.seq != seq, timeout)
-            return self.seq, self.frame, self.taken, self.age
+            self.cond.wait_for(lambda: usable() and self.seq != seq, timeout)
+            return self.seq, usable() and self.frame, self.taken, self.age
 
 
 class Jpeg:
@@ -249,19 +293,28 @@ GATHER = Gather()
 # Picture modes: JPEG quality, how much smaller than the exact version a JPEG
 # must be to be worth it, and how far something must shrink by itself for JPEG
 # not to be tried at all. Text and flat colours mostly stay exact.
+# "video" has these for when there is no video, or none yet.
 MODES = {"exact": None, "balanced": (85, 0.4, 0.08), "fast": (60, 0.9, 0.01),
-         "fastest": (35, 1.0, 0.003)}
+         "fastest": (35, 1.0, 0.003), "video": (85, 0.4, 0.08)}
 
 
 class Viewer:
-    """Remembers what the browser has, so only changed parts are sent."""
+    """Remembers what the browser has, so only changed parts are sent.
+
+    With video the browser has two pictures: the video, shown while things
+    move, and the one made of pieces. Once nothing moves, that one gets exact
+    pieces of what changed, and is shown again when it is complete.
+    """
 
     def __init__(self, screen):
         self.screen = screen
         self.have = None
         self.seq = -1
-        self.lossy = {}        # cells (column, band) the browser has as
-                               # JPEG, and since when
+        self.lossy = {}        # cells (column, band) that the browser's
+                               # pieces do not show exactly, and since when
+        self.film = False      # the browser shows the video
+        self.live = False      # and that is still the newest there is
+        self.key = True        # its video has to start afresh
         self.changed = 0.0     # when something last moved
         self.count = 0
         self.trace = None      # a list while a perf test runs
@@ -377,19 +430,46 @@ class Viewer:
         with self.lock:
             if client_seq != self.seq:
                 self.have, self.seq, self.lossy = None, -1, {}
+                self.film, self.live, self.key = False, False, True
             wait = 1.0
-            if self.lossy:
+            if self.lossy and not self.live:
                 wait = 0 if mode == "exact" else \
                     max(0, self.changed + STILL - asked)
-            seq, frame, taken, age = self.screen.newer(self.seq, wait)
-            if frame is None:
+            seq, frame, taken, age = self.screen.newer(
+                self.seq, wait, mode == "video")
+            if not frame:
                 return b""
             refine = seq == self.seq
-            if refine and not self.lossy:
+            if refine and (self.live or not self.lossy):
                 return b""
             start = found = time.monotonic()
             fmt, w, h, stride, flipped, px = frame
-            if refine:
+            self.live = isinstance(px, Picture)
+            if self.live:
+                try:
+                    key, data, copied, _ = px.encode(self.key)
+                except VideoError as e:
+                    self.screen.no_video(e)
+                    self.seq = -1  # start again
+                    return b""
+                self.screen.failed = 0
+                self.screen.filmed = start
+                self.film, self.key, self.changed = True, False, start
+                found += copied / 1000
+                rects, packed = [(0, 0, w, h)], [(3 if key else 2, data)]
+            elif self.film:
+                if not refine:
+                    old = self.have[5] if self.have and \
+                        self.have[:5] == frame[:5] else None
+                    if old is None:
+                        self.lossy = {}
+                    for rect in self.rects(w, h, stride, px, old):
+                        self.lossy.update(dict.fromkeys(self.cells(rect),
+                                                        start))
+                    found = time.monotonic()
+                refine = True  # nobody waits for this
+                rects, packed = self.exact(frame, self.lossy, level, REFINE)
+            elif refine:
                 # nothing moved: replace JPEG parts with exact ones, a few at
                 # a time so that new changes never wait long
                 rects, packed = self.exact(frame, self.lossy, level, REFINE)
@@ -412,16 +492,17 @@ class Viewer:
                             if start - t > 1 and c not in fresh}
                     more = self.exact(frame, rest, level, room)
                     rects, packed = rects + more[0], packed + more[1]
-            for rect, (jpeg, _) in zip(rects, packed):
+            for rect, (jpeg, _) in zip([] if self.live else rects, packed):
                 for c in self.cells(rect):
                     if jpeg:
                         self.lossy[c] = start
                     else:
                         self.lossy.pop(c, None)
+            self.film = self.live or self.film and bool(self.lossy)
             now = time.monotonic()
             # the times are in ms: waiting to be sent, compressing, the whole
             # time this request spent here, and capturing; last, how much of
-            # the screen is JPEG now
+            # the screen is not exact now
             total = math.ceil(w / CELL) * math.ceil(h / BAND)
             self.count += 1
             if self.trace is not None:
@@ -433,14 +514,20 @@ class Viewer:
                     "pack": (now - found) * 1000,
                     "bytes": sum(len(d) for _, d in packed),
                     "pieces": len(rects),
-                    "jpeg": sum(j for j, _ in packed),
+                    "jpeg": sum(j == 1 for j, _ in packed),
+                    "video": self.live,
                     "changed": sum(r[2] * r[3] for r in rects) / (w * h)})
             out = [struct.pack("<IIIIIfffffI", seq, w, h, stride // 4,
-                               (fmt in BGR) | flipped << 1 | refine << 2,
+                               (fmt in BGR) | flipped << 1 | refine << 2 |
+                               (self.film and not self.live) << 3,
                                (start - max(taken, 0)) * 1000,
                                (now - start) * 1000, (now - asked) * 1000,
-                               age * 1000, len(self.lossy) / total, self.count)]
+                               age * 1000,
+                               1 if self.live else len(self.lossy) / total,
+                               self.count)]
             for rect, (jpeg, z) in zip(rects, packed):
                 out += [struct.pack("<IIIIII", *rect, jpeg, len(z)), z]
-            self.have, self.seq = frame, seq
+            self.seq = seq
+            if not self.live:
+                self.have = frame
             return b"".join(out)

@@ -56,6 +56,14 @@ class RootHelper:
                               "or refused")
             raise Problem(f"{what}: {line or 'failed'}\n{rest}".rstrip())
 
+    def say(self, word):
+        """Pass on a word while it runs."""
+        try:
+            self.proc.stdin.write(word + "\n")
+            self.proc.stdin.flush()
+        except (OSError, ValueError):  # it has ended
+            pass
+
     def alive(self):
         return self.proc.poll() is None
 
@@ -74,13 +82,26 @@ class RootHelper:
 CPU_FOLDER = "/sys/devices/system/cpu"
 
 
-def cpu_performance():
-    """Keep the CPU from slowing down between frames. None if not needed."""
+def card_can_be_held():
+    return os.path.exists("/proc/driver/nvidia") and \
+        bool(shutil.which("nvidia-smi"))
+
+
+def full_speed(video):
+    """Keep the CPU from slowing down between frames. None if not needed.
+
+    With video, the helper is also there to do that for an NVIDIA card, from
+    when it is told "fast" until "rest".
+    """
+    video = video and card_can_be_held()
     now = set()
     for path in glob.glob(CPU_FOLDER + "/cpu[0-9]*/cpufreq/"
                           "energy_performance_preference"):
         with open(path) as f:
             now.add(f.read().strip())
+    if video and now <= {"performance"}:
+        print("Holding the graphics card's speed needs root", flush=True)
+        return RootHelper("Performance mode", ["cpu"])
     if not now:
         print("CPU mode: this computer has no such setting", flush=True)
         return None

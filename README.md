@@ -20,6 +20,7 @@ There are two ways to run it:
 | Thunderbolt | Thunderbolt or USB4 on both computers and the cable, NetworkManager, `dnsmasq` |
 | `--performance` | `sudo`, `bash`, and a CPU with an energy preference setting |
 | Picture modes other than Exact | `libjpeg-turbo` |
+| Picture mode Video | An NVIDIA card that runs the desktop, `ffmpeg`, and to build it a C compiler. See [Video](#video) |
 | Performance test | Hyprland, and `kitty`, `alacritty` or `foot` |
 
 The other computer only needs an up-to-date browser with WebGL 2.
@@ -122,11 +123,23 @@ For the fastest connection, use a [Thunderbolt cable](#thunderbolt).
 | `--port PORT` | `8000` | Port |
 | `--fps FPS` | `60` | Starting frame rate limit, 1 to 60 |
 | `--scale SCALE` | `2` | Starting desktop scale, 0.5 to 4 |
-| `--picture MODE` | `balanced` | Starting picture mode: `exact`, `balanced`, `fast`, `fastest` |
+| `--picture MODE` | `balanced` | Starting picture mode: `exact`, `balanced`, `fast`, `fastest`, [`video`](#video) |
 | `--level LEVEL` | `6` | Starting compression level, 1 to 9. Higher sends less data and uses more CPU |
 | `-h`, `--help` | | Show help |
 
 `--hotspot` and `--lan` cannot be combined. Without either, the page is available on `localhost` only.
+
+## Video
+
+The `video` picture mode has the least delay while things move. The NVIDIA card turns the screen into HEVC video by itself, so the picture never passes through normal memory. When nothing has moved for a moment, exact pixels replace the video. Something that never stops moving, such as a spinner, keeps the whole screen on video, which looks almost the same.
+
+It needs:
+
+- the desktop itself to run on an NVIDIA card, not only to have one
+- `ffmpeg`, and the video part built once: `./build-video` (the package does this for you). Build it again if it stops loading after a big ffmpeg update
+- a browser that can decode HEVC 4:4:4, such as Chrome on a recent Mac, and an `https` or `localhost` address
+
+If any of these is missing, it uses `balanced` instead, and the page's settings say why.
 
 ## Keyboard and pointer
 
@@ -175,7 +188,7 @@ Click for full screen, or to control Linux if that is on. These keys work while 
 | `M` | Settings |
 | `S` | Statistics |
 | `W` | Keep Wi-Fi awake on or off |
-| `1` `2` `3` `4` | Picture mode: Exact, Balanced, Fast, Fastest |
+| `1` `2` `3` `4` `5` | Picture mode: Exact, Balanced, Fast, Fastest, Video |
 | `Esc` | Close settings |
 
 With the app, settings are kept on the Linux computer, and changes on either side show up on the other at once. With the plain script, each browser keeps its own.
@@ -197,6 +210,7 @@ With the app, settings are kept on the Linux computer, and changes on either sid
 | Balanced | Keeps text exact and sends pictures as JPEG (quality 85) |
 | Fast | Uses JPEG (quality 60) wherever it's smaller |
 | Fastest | Uses JPEG (quality 35) wherever it's smaller |
+| Video | Sends [video](#video) while things move, with an NVIDIA card |
 
 JPEG parts are replaced with exact pixels once they stop changing.
 
@@ -289,7 +303,10 @@ second-monitor thunderbolt remove
 
 The CPU slows down between frames to save power, which adds delay. `--performance` stops that while the script runs and restores your setting when it ends.
 
+With the [video](#video) picture mode, an NVIDIA card also slows down after a few seconds, as this is light work for it. Performance mode keeps it fast while things move, and lets go after 30 seconds without movement. On an RTX 3070 laptop this takes about 7 W, and typing needs 11 instead of 25 ms to encode.
+
 - It asks for your `sudo` password and uses more power.
+- It resets the NVIDIA card's clock limits at the end, also if you had set your own with `nvidia-smi`.
 - Plugging in or unplugging the charger may reset it. Restart the script to set it again.
 - Keep the laptop plugged in. On battery the graphics chip also runs slower.
 

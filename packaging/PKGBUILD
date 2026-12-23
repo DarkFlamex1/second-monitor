@@ -3,12 +3,15 @@ pkgname=second-monitor
 pkgver=1.0.0
 pkgrel=1
 pkgdesc="Use another computer's browser as an extra screen for Hyprland or Sway"
-arch=(any)
+arch=(x86_64)
 url="https://github.com/DarkFlamex1/second-monitor"
 license=(MIT)
 depends=(python python-gobject gtk4 libadwaita polkit iproute2 hicolor-icon-theme)
+makedepends=(ffmpeg mesa libglvnd)
 optdepends=('libjpeg-turbo: picture modes other than exact'
             'pixman: faster compressing'
+            'ffmpeg: video picture mode'
+            'nvidia-utils: video picture mode'
             'openssl: HTTPS'
             'networkmanager: Thunderbolt and hotspot'
             'dnsmasq: Thunderbolt and hotspot'
@@ -19,6 +22,10 @@ optdepends=('libjpeg-turbo: picture modes other than exact'
             'qrencode: QR codes for the address'
             'wl-clipboard: copying the address from the tray')
 
+build() {
+  "$startdir/../build-video"
+}
+
 package() {
   cd "$startdir/.."
   local lib="$pkgdir/usr/lib/second-monitor" share="$pkgdir/usr/share"
@@ -26,6 +33,7 @@ package() {
   install -Dm755 second-monitor helper -t "$lib"
   install -Dm644 second_monitor/*.py second_monitor/page.html \
     -t "$lib/second_monitor"
+  install -Dm755 second_monitor/libvideo.so -t "$lib/second_monitor"
   python -m compileall -q -s "$pkgdir" "$lib/second_monitor"
   install -d "$pkgdir/usr/bin"
   ln -s ../lib/second-monitor/second-monitor "$pkgdir/usr/bin/second-monitor"

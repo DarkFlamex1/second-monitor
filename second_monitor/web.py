@@ -39,12 +39,15 @@ def make_handler(base, only_host, screen, viewer, page, perf=None,
         protocol_version = "HTTP/1.1"
         disable_nagle_algorithm = True
 
-        def reply(self, code, kind, body):
+        def reply(self, code, kind, body, no_video=None):
             self.send_response(code)
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("Referrer-Policy", "no-referrer")
+            if no_video:
+                self.send_header("X-No-Video", " ".join(
+                    no_video.encode("ascii", "replace").decode().split()))
             if shared:  # tells the page when to fetch the settings again
                 self.send_header("X-Settings", str(shared.revision))
                 if perf and perf.wanted:
@@ -126,7 +129,7 @@ def make_handler(base, only_host, screen, viewer, page, perf=None,
                 return self.reply(400, "text/plain", b"Bad request")
             screen.seen()
             try:
-                screen.configure(w, h, scale, fps)
+                screen.configure(w, h, scale, fps, mode == "video")
             except RuntimeError as e:
                 print(e, flush=True)
                 return self.reply(503, "text/plain", b"No screen")
@@ -134,7 +137,8 @@ def make_handler(base, only_host, screen, viewer, page, perf=None,
             trace = viewer.trace
             if trace and body:
                 trace[-1].update(tcp_state(self.connection))
-            self.reply(200, "application/octet-stream", body)
+            self.reply(200, "application/octet-stream", body,
+                       screen.problem if mode == "video" else None)
 
         def do_POST(self):
             """Change settings; start, follow and finish the perf test."""

@@ -9,6 +9,8 @@ import tempfile
 import time
 import weakref
 
+from .video import Picture, Video, VideoError
+
 HEAL = 0.25      # seconds without damage before a plain copy double-checks
 
 MEMCMP = ctypes.CDLL(None).memcmp
@@ -205,6 +207,13 @@ class Connection:
 class Wayland(Connection):
     """Copies one output's pixels."""
 
+    video = None               # what makes video of our pictures
+    films = {}                 # the compositor's names for its buffers
+
+    def close(self):
+        super().close()
+        self.video = None      # ends it, once nobody uses a picture of it
+
     def setup(self):
         self.spare = []        # (spec, buffer, its memory), free to use
         self.stamp = 0.0       # when the compositor drew the last copy
@@ -215,6 +224,7 @@ class Wayland(Connection):
         self.shm = shm[0]
         self.manager, version = manager
         self.has_done = version >= 3
+        self.dmabuf = self.card = None
 
     def buffer(self, spec):
         """A buffer that no frame uses any more, or a new one."""
@@ -239,10 +249,58 @@ class Wayland(Connection):
         self.send(pool, 1)
         return spec, buf, mem
 
-    def capture(self, wait_for_damage):
-        """Return (format, w, h, stride, flipped, pixels), or None."""
-        st = {"spec": None, "done": False, "end": None, "flags": 0}
-        made = None
+    def find_card(self):
+        """Ask which graphics card the compositor draws with."""
+        self.dmabuf, version = self.get("zwp_linux_dmabuf_v1", 4) or (None, 0)
+        if version < 4:
+            raise VideoError("the compositor does not share its pictures")
+
+        def on_feedback(op, d):
+            if op == 2:
+                self.card, = struct.unpack_from("=Q", d, 4)
+
+        feedback = self.new(on_feedback)
+        self.send(self.dmabuf, 2, struct.pack("=I", feedback))
+        self.roundtrip()
+        self.send(feedback, 0)
+        for fd in self.fds:  # a table of formats, which we do not need
+            os.close(fd)
+        self.fds = []
+        if self.card is None:
+            raise VideoError("the compositor did not name its graphics card")
+
+    def film_buffer(self, spec):
+        """The number of a free buffer on the graphics card."""
+        if self.card is None:
+            self.find_card()
+        if not self.video or self.video.spec != spec:
+            for buf in self.films.values():
+                self.send(buf, 0)
+            self.films, self.video = {}, None
+            self.video = Video(self.card, *spec)
+        if self.video.spare:
+            return self.video.spare.pop()
+        number, fd, stride, offset, mod = self.video.buffer()
+        try:
+            params, buf, (fourcc, w, h) = self.new(), self.new(), spec
+            self.send(self.dmabuf, 1, struct.pack("=I", params))
+            self.send(params, 1, struct.pack(
+                "=IIIII", 0, offset, stride, mod >> 32, mod & 0xFFFFFFFF), fd)
+            self.send(params, 3, struct.pack("=IiiII", buf, w, h, fourcc, 0))
+            self.send(params, 0)
+        finally:
+            os.close(fd)
+        self.films[number] = buf
+        return number
+
+    def capture(self, wait_for_damage, film=False):
+        """Return (format, w, h, stride, flipped, pixels), or None.
+
+        With film the last is a Picture, which stays on the graphics card.
+        """
+        st = {"spec": None, "done": False, "end": None, "flags": 0,
+              "card": None}
+        made = picture = None
 
         def on_frame(op, d):
             if op == 0:
@@ -256,6 +314,8 @@ class Wayland(Connection):
                 st["end"] = "ready"
             elif op == 3:
                 st["end"] = "failed"
+            elif op == 5:
+                st["card"] = struct.unpack("=III", d)
             elif op == 6:
                 st["done"] = True
 
@@ -267,9 +327,17 @@ class Wayland(Connection):
                 raise WaylandError("no answer to a screen copy")
             if st["end"] or not st["spec"]:
                 raise WaylandError("the screen copy was refused")
-            made = self.buffer(st["spec"])
+            if film:
+                if not st["card"]:
+                    raise VideoError("the compositor only copies to memory")
+                number = self.film_buffer(st["card"])
+                picture = Picture(self.video, number)
+                buf = self.films[number]
+            else:
+                made = self.buffer(st["spec"])
+                buf = made[1]
             self.send(frame, 2 if wait_for_damage else 0,
-                      struct.pack("=I", made[1]))
+                      struct.pack("=I", buf))
             if not self.pump(lambda: st["end"],
                              HEAL if wait_for_damage else 5):
                 if wait_for_damage:
@@ -277,6 +345,9 @@ class Wayland(Connection):
                 raise WaylandError("a screen copy timed out")
             if st["end"] == "failed":
                 raise WaylandError("the screen copy failed")
+            if film:
+                fourcc, w, h = st["card"]
+                return fourcc, w, h, w * 4, bool(st["flags"] & 1), picture
             pixels = Pixels(made[2])
             # not copied: the buffer is ours again once nobody uses the frame
             weakref.finalize(pixels, self.spare.append, made).atexit = False

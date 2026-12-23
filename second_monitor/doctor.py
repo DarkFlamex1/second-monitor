@@ -7,6 +7,7 @@ from .frames import JPEG
 from .hotspot import Hotspot, wifi_state
 from .session import compositor
 from .util import Problem, run
+from .video import VideoError, load
 
 PATH = os.environ.get("PATH", "") + ":/usr/sbin:/sbin"
 
@@ -22,6 +23,16 @@ def desktop():
 def pictures():
     return bool(JPEG.lib), "libjpeg-turbo found" if JPEG.lib else \
         "libjpeg-turbo is missing, so only the exact mode works"
+
+
+def video():
+    if not os.path.exists("/proc/driver/nvidia"):
+        return False, "needs an NVIDIA card, the other modes do not"
+    try:
+        load()
+    except VideoError as e:
+        return False, str(e)
+    return True, "ready, if the desktop runs on the NVIDIA card"
 
 
 def prompts():
@@ -68,6 +79,7 @@ def firewall():
 
 
 CHECKS = [("Desktop", desktop), ("Pictures", pictures),
+          ("Video", video),
           ("Password prompt", prompts), ("Hotspot", hotspot),
           ("Thunderbolt", cable), ("HTTPS", https), ("Firewall", firewall)]
 
